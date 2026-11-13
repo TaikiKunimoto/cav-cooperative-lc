@@ -22,6 +22,9 @@
 LC2013 から入れないもの: 走行車線側（右）へ移るときの別のしきい値と速さの割引、キープライト、移った先の車線が
 続く時間の条件（条件 3 と区間内に限ることで代える）、急ぎの印。
 
+条件 5 の要求車は、その車に届いた要求車の協調メッセージ（車車間。``v2/comm.py``）で知る（理想通信では今 step の
+全要求車）。条件 1 の各車線の速さは車載センサで測るものとし、条件 3 の障害物の位置は通信を通さない。
+
 必須の車線変更（``Layer2.execute_pairs``）のあとに呼び、同じ step の確定（``committed``）を共有する。車は前から順に
 （本線の車線ごとに縦位置の降順で）見る。両側とも条件 1 を満たせば、積み上げの大きい方から条件 2〜6 を見る。
 """
@@ -32,6 +35,7 @@ import os
 import sys
 
 from status.status import CarStatus
+from v2.comm import CommLayer
 from utils.traci_wrapper import get_edge_lane_number, get_lane_max_speed, get_veh_best_lane_offsets
 from v2.constants import (
     DISCRETIONARY_LC,
@@ -123,13 +127,19 @@ class Discretionary:
         snap: Snapshot,
         committed: dict[int, list[tuple[float, float]]],
         counts: DiscretionaryCounts,
+        comm: CommLayer | None = None,
     ) -> int:
-        """本線 edge の車の速度利得の積み上げを進め、任意の車線変更を判定して実行する。実行した数を返す（``counts`` に集計を足す）。"""
+        """本線 edge の車の速度利得の積み上げを進め、任意の車線変更を判定して実行する。実行した数を返す（``counts`` に集計を足す）。
+
+        ``comm`` を渡すと、条件 5 の要求車を各車に届いた協調メッセージから知る（理想通信では今 step の全要求車で、
+        渡さないときと同じ）。
+        """
         if DISCRETIONARY_LC <= 0:
             return 0
-        targeted: dict[int, list[float]] = {}  # 車線 -> その車線を次の目標にしている要求車の縦位置
+        targeted: dict[int, list[float]] = {}  # 車線 -> その車線を次の目標にしている要求車の縦位置（実際の要求）
         for req in req_by_id.values():
             targeted.setdefault(Safety.next_lane(req), []).append(req.current_pos)
+        by_message = comm is not None and not comm.v2v.is_ideal
         obstacles: dict[int, list[float]] = {}  # 車線 -> 障害物（停止車両）の縦位置
         for o in snap.obs.values():
             if o.is_obstacle and o.road == snap.mainlane_edge and o.lane is not None and o.lane_pos is not None:
@@ -145,11 +155,32 @@ class Discretionary:
                 candidates = Discretionary._update_speed_gain(veh, lane, lane_count, speeds)
                 if not candidates or snap.sim_time < veh.discretionary_cooldown_until:  # 条件 1・6
                     continue
-                if Discretionary._try(
-                    veh, lane, candidates, lane_count, req_by_id, targeted, obstacles, snap, committed, counts
-                ):
+                seen = Discretionary._targeted_seen_by(veh.id, comm) if by_message and comm is not None else targeted
+                new_lane = Discretionary._try(
+                    veh, lane, candidates, lane_count, req_by_id, seen, obstacles, snap, committed, counts
+                )
+                if new_lane is not None:
                     executed += 1
+                    if by_message and comm is not None and Discretionary._near(targeted, new_lane, veh.lane_pos):
+                        comm.dlc_unseen_requesters += 1  # 協調メッセージを受け取っていなかった要求車の近くへ移った
         return executed
+
+    @staticmethod
+    def _targeted_seen_by(veh_id: str, comm: CommLayer) -> dict[int, list[float]]:
+        """車 ``veh_id`` に届いた協調メッセージから、車線 -> その車線を次の目標にしている要求車の縦位置（送信時点）。
+
+        車線変更を済ませたという内容（``resolved``）のメッセージは除く（その要求車はもう目標の車線にいる）。
+        """
+        seen: dict[int, list[float]] = {}
+        for m in comm.coop_received(veh_id):
+            if not m.resolved:
+                seen.setdefault(m.next_lane, []).append(m.lane_pos)
+        return seen
+
+    @staticmethod
+    def _near(targeted: dict[int, list[float]], lane: int, pos: float) -> bool:
+        """条件 5: 車線 ``lane`` を次の目標にしている要求車の前後 DLC_REQUESTER_CLEARANCE m 以内か。"""
+        return any(abs(p - pos) <= DLC_REQUESTER_CLEARANCE for p in targeted.get(lane, []))
 
     @staticmethod
     def _update_speed_gain(veh: V2CAV, lane: int, lane_count: int, speeds: LaneSpeeds) -> list[int]:
@@ -192,17 +223,17 @@ class Discretionary:
         snap: Snapshot,
         committed: dict[int, list[tuple[float, float]]],
         counts: DiscretionaryCounts,
-    ) -> bool:
-        """条件 1 を満たす車線（積み上げの大きい順）について条件 2〜5 を見て、満たせば車線変更する。移ったら True。"""
+    ) -> int | None:
+        """条件 1 を満たす車線（積み上げの大きい順）について条件 2〜5 を見て、満たせば車線変更する。移った先の車線を返す。"""
         if veh.id in req_by_id or veh.active_operation() is not None:
-            return False  # 条件 4: 要求車と、まだ済んでいない必須の操作を持つ車（要求が始まる前も）
+            return None  # 条件 4: 要求車と、まだ済んでいない必須の操作を持つ車（要求が始まる前も）
         if any(not op.is_avoidance for op in veh.operations):
-            return False  # 条件 4: 必須の車線変更・戻りを済ませた車（目標車線から出ると操作が未完了に戻る）
+            return None  # 条件 4: 必須の車線変更・戻りを済ませた車（目標車線から出ると操作が未完了に戻る）
         assert veh.lane_pos is not None
         pos = veh.lane_pos
         offsets = Discretionary._route_lane_offsets(veh, snap.mainlane_edge)
         if lane not in offsets:
-            return False
+            return None
 
         def needed(target: int) -> int:  # 車線 target から行き先までに要る車線変更の数（前方の障害物の回避を含む）
             return offsets.get(target, lane_count) + int(any(p > pos for p in obstacles.get(target, [])))
@@ -213,8 +244,8 @@ class Discretionary:
             if veh.status is CarStatus.YIELDING:  # 条件 4: 譲っている提供車
                 if Discretionary._insertion_ok(veh, new_lane, lane, committed):
                     counts.blocked_provider += 1
-                return False
-            if any(abs(p - pos) <= DLC_REQUESTER_CLEARANCE for p in targeted.get(new_lane, [])):  # 条件 5
+                return None
+            if Discretionary._near(targeted, new_lane, pos):  # 条件 5
                 if Discretionary._insertion_ok(veh, new_lane, lane, committed):
                     counts.blocked_clearance += 1
                 continue
@@ -225,8 +256,8 @@ class Discretionary:
             veh.discretionary_cooldown_until = snap.sim_time + DLC_COOLDOWN
             veh.speed_gain_left = veh.speed_gain_right = 0.0  # LC2013 の changed()
             counts.lane_changes += 1
-            return True
-        return False
+            return new_lane
+        return None
 
     @staticmethod
     def _route_lane_offsets(veh: V2CAV, edge: str) -> dict[int, int]:

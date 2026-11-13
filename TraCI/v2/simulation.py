@@ -31,9 +31,11 @@ from v2.constants import (
     TC,
     TIME_STEP,
 )
+from v2.comm import CommLayer
+from v2.cosim import Ns3Link
 from v2.environment import Environment, Group
 from v2.feasibility import Feasibility, LanePositions, LaneChangeReversals
-from v2.layer1.priority import EDF, FCFS
+from v2.layer1.priority import EDF, FCFS, Key, KeyedRequest
 from v2.layer1.rsu import RSU, Assignment
 from v2.layer2.discretionary import Discretionary, DiscretionaryCounts
 from v2.layer2.pair_executor import Layer2
@@ -103,7 +105,8 @@ class V2Simulation(BaseModel):
     # 各車線の待ち行列（流入レーン選択の負荷分散に使う）。レーンは環境により可変なので動的に作る
     lane_queues: dict[str, list[str]] = Field(default_factory=dict)  # 投入レーン（"<edge>_<レーン>"）ごとの未発進の車
 
-    def run(self, stats: SimulationStatistics) -> None:
+    def run(self, stats: SimulationStatistics, link: Ns3Link | None = None) -> None:
+        """1 run を最後まで回す。``link`` を渡すと，通信の受信を ns-3 との閉ループ連携で決める（v2/cosim.py）。"""
         self._set_environment()
         # 突発障害物。発生後、本線レーン数はエスカレーションの回避先選択に使う
         obstacle_num_lanes = get_edge_lane_number(self.env.mainlane_edge) if self.obstacle is not None else 0
@@ -127,9 +130,13 @@ class V2Simulation(BaseModel):
         tie_events = 0  # Phase A の鍵に同点が出た Tc ラウンド数（デッドロックフリーなら 0）
         double_assign_events = 0  # 同一提供車が二重割当された Tc ラウンド数（横取り禁止なら 0）
         total_lc = 0  # Layer2 で実行された瞬時LCの総数
-        snap: Snapshot | None = None  # 直近 Tc のスナップショット（Layer2 実行で参照）
-        assignments: list[Assignment] = []  # 直近 Tc の割当（Layer2 で実行）
-        req_by_id: dict[str, LCRequest] = {}  # 直近 Tc の要求（id 引き）
+        snap: Snapshot | None = None  # 今 step の車側の実測（各車が知る自分の状態。Layer2 の入力）
+        assignments: list[Assignment] = []  # 路側機の直近 Tc の割当（検査・ログ用）
+        believed: list[Assignment] = []  # 提供車が受け取っている割当（Layer2 の入力。理想通信では assignments と同じ）
+        req_by_id: dict[str, LCRequest] = {}  # 今 step の各車の要求（id 引き。調停ポリシーの順）
+        req_keys: dict[str, Key] = {}  # 各要求車が自分の要求から計算した調停の鍵（協調メッセージに載せる）
+        # 上り・下り・車車間の通信（既定は理想通信＝遅延 0・ロス 0。ns-3 連携では ns-3 の受信で届く）
+        comm = CommLayer.from_constants(self.seed) if link is None else CommLayer.external(self.seed)
         speed_log = SpeedLog.from_env()  # V2_SPEED_LOG=<path> のときだけ全車の速度指令を記録する
         prev_lanes: LanePositions = {}  # 前 step の本線上の (車線, 縦位置)。現実性の検査に使う
         overlap_lc = 0  # 車体が重なる位置への車線変更の数（0 であるべき）
@@ -148,6 +155,9 @@ class V2Simulation(BaseModel):
 
             current_time = get_sim_time()
             current_sec = int(current_time)
+            comm.begin_step(current_time)
+            if link is not None:
+                comm.receive(link.receive(comm.step))  # ns-3 が前の step までの送信を届けた分（この step から使える）
 
             # --- 流入締切（ドレーン開始）。混雑で挿入待ちのままの車両を SUMO の挿入キューから除去する。
             # 除去車は canceled（needs 未充足）として計上済みのまま残り、以降はネット上の車両だけを掃き出す ---
@@ -237,40 +247,58 @@ class V2Simulation(BaseModel):
             # --- 毎Tc 2フェーズ調停。Phase A（鍵計算）→ Phase B（割当＋役割付与）。Layer2 実行は制御後に行う ---
             # 非協調（off/off-late）は Layer1/Layer2・縦制御を丸ごと行わず SUMO 標準（LC2013・Krauss）に委ねる。
             # 観測・活性化・締切判定・衝突検出（上の per-step 処理）は全ポリシー共通に動き続ける。
+            # 路側機は上りで届いた状態報告だけで調停し、割当は下りで各車へ届く（v2/comm.py。理想通信では従来と同じ）。
             tc_accumulator += TIME_STEP
-            if not self.policy.is_noncooperative and tc_accumulator + 1e-9 >= TC:
-                tc_accumulator = 0.0
+            if not self.policy.is_noncooperative:
+                # 車側の実測: 各車は自分の状態と要求を毎 step 知っている（通信を通さない）。Layer2 はこれで動く
                 t_start = time.perf_counter_ns()  # 調停の計算時間: 状態の取りまとめ → 鍵（Phase A）→ 割当（Phase B）
                 snap = Snapshot.capture(active, current_time, self.env.mainlane_edge)
-                requests = LCRequest.build_all(snap, self.margin(), self.env.ramp_lanes)
+                local_requests = LCRequest.build_all(snap, self.margin(), self.env.ramp_lanes)
                 t_built = time.perf_counter_ns()
-                if self.policy is Policy.EDF:
-                    keyed = EDF.order_requests(requests)  # Phase A: 全要求車の鍵を計算し EDF（dist昇順）にソート
-                    t_keyed = time.perf_counter_ns()
-                    assignments = RSU.arbitrate(keyed, snap)  # Phase B: 鍵順に提供車を占有印つきで確保
-                else:
-                    keyed = FCFS.order_requests(requests)  # Phase A': 発生順（早い者勝ち）にソート
-                    t_keyed = time.perf_counter_ns()
-                    assignments = RSU.arbitrate_fcfs(keyed, snap)  # Phase B': 最近傍後続の素朴割当
-                t_assigned = time.perf_counter_ns()
-                arbitration_timing.record(
-                    current_time,
-                    len(active),
-                    len(keyed),
-                    len(assignments),
-                    t_built - t_start,
-                    t_keyed - t_built,
-                    t_assigned - t_keyed,
-                )
-                req_by_id = {r.veh_id: r for _, r in keyed}
-                RSU.apply_roles(active, assignments)  # 毎Tc フル再構築（提供車=YIELDING / 要求車=LANE_CHANGING）
-                if not RSU.keys_unique(keyed):
-                    tie_events += 1
-                if not RSU.providers_unique(assignments):
-                    double_assign_events += 1
-                if current_sec % 50 == 0 and current_sec != last_request_log_sec:
-                    RSU.log_assignments(current_time, keyed, assignments)
-                    last_request_log_sec = current_sec
+                local_keyed = self._order_requests(local_requests)
+                t_keyed = time.perf_counter_ns()
+                req_by_id = {r.veh_id: r for _, r in local_keyed}
+                req_keys = {r.veh_id: k for k, r in local_keyed}
+                if tc_accumulator + 1e-9 >= TC:
+                    tc_accumulator = 0.0
+                    comm.report_states(snap)  # 上り: 各車 → 路側機（状態報告）。通信の模擬なので計算時間に含めない
+                    t_view = time.perf_counter_ns()
+                    rsu_snap = comm.rsu_view(snap)  # 路側機に届いている最新の報告（理想通信では snap そのもの）
+                    # Phase A: 路側機の見ている要求を調停ポリシーの順に並べる（EDF＝dist 昇順／優先度なし＝発生順）。
+                    # 理想通信では車側の実測と同じなので、上で並べたものを使う（計算時間も上で測ったもの）
+                    keyed = local_keyed
+                    if rsu_snap is not snap:
+                        t_start = t_view  # 路側機が届いた報告から取りまとめる
+                        requests = LCRequest.build_all(rsu_snap, self.margin(), self.env.ramp_lanes)
+                        t_built = time.perf_counter_ns()
+                        keyed = self._order_requests(requests)
+                        t_keyed = time.perf_counter_ns()
+                    t_arbitrate = time.perf_counter_ns()
+                    if self.policy is Policy.EDF:
+                        assignments = RSU.arbitrate(keyed, rsu_snap)  # Phase B: 鍵順に提供車を占有印つきで確保
+                    else:
+                        assignments = RSU.arbitrate_fcfs(keyed, rsu_snap)  # Phase B': 最近傍後続の素朴割当
+                    t_assigned = time.perf_counter_ns()
+                    arbitration_timing.record(
+                        current_time,
+                        len(active),
+                        len(keyed),
+                        len(assignments),
+                        t_built - t_start,
+                        t_keyed - t_built,
+                        t_assigned - t_arbitrate,
+                    )
+                    comm.send_assignments(assignments)  # 下り: 路側機 → 各車（割当表）
+                    if not RSU.keys_unique(keyed):
+                        tie_events += 1
+                    if not RSU.providers_unique(assignments):
+                        double_assign_events += 1
+                    if current_sec % 50 == 0 and current_sec != last_request_log_sec:
+                        RSU.log_assignments(current_time, keyed, assignments)
+                        last_request_log_sec = current_sec
+                # 提供車が受け取っている割当で役割を作り直す（提供車=YIELDING / 要求車=LANE_CHANGING）
+                believed = comm.believed_assignments(veh.id for veh in active)
+                RSU.apply_roles(active, believed)
 
             # --- 制御（速度）: 追従の候補を積む。traci の速度指令は次 step に反映されるため観測順と独立 ---
             if not self.policy.is_noncooperative:
@@ -283,9 +311,9 @@ class V2Simulation(BaseModel):
                 committed: dict[
                     int, list[tuple[float, float]]
                 ] = {}  # この step に確定した車線変更（必須と任意で共有）
-                total_lc += Layer2.execute_pairs(assignments, req_by_id, by_id, snap, committed)
+                total_lc += Layer2.execute_pairs(believed, req_by_id, by_id, snap, comm, req_keys, committed)
                 # 任意の車線変更（速度利得）。必須の車線変更のあとに、同じ確定を見て行う
-                Discretionary.execute(by_id, req_by_id, snap, committed, discretionary)
+                Discretionary.execute(by_id, req_by_id, snap, committed, discretionary, comm)
 
             # --- 速度指令の確定: 追従と Layer2 の候補から次 step の速度を 1 つ決め、全車 1 回だけ setSpeed する ---
             if not self.policy.is_noncooperative:
@@ -299,6 +327,11 @@ class V2Simulation(BaseModel):
                 self.vehicles.pop(i)
 
             self._add_vehicle()
+            if link is not None:
+                link.transmit(comm.step, comm.transmissions())  # この step に送った分を ns-3 へ（次の step の前に）
+
+        if link is not None:
+            link.close()
 
         # 障害物指定があったのに最後まで配置できなければ、黙って no-op にせず原因つきで失敗させる
         if self.obstacle is not None and obstacle_placed_pos is None:
@@ -329,6 +362,10 @@ class V2Simulation(BaseModel):
             stats.write_sidecar("__discretionary.csv", [discretionary.summary_row()])
             stats.write_sidecar("__arbitration.csv", arbitration_timing.cycle_rows())
             stats.write_sidecar("__arbitration_summary.csv", [arbitration_timing.summary_row()])
+        # 通信の集計（通信条件と、通信が原因で起きたことの回数）。理想通信の run は V2_COMM_LOG=1 のときだけ書く
+        if not self.policy.is_noncooperative and (not comm.is_ideal or os.environ.get("V2_COMM_LOG")):
+            rules = {f"rule_{name}": count for name, count in sorted(self.speed_rule_counts.items())}
+            stats.write_sidecar("__comm.csv", [{**comm.summary_row(), **rules}])
         canceled_without_collision = [v for v in self.canceled_vehicles if v not in self.collided_ids]
 
         self._print_simulation_info(running_list)
@@ -349,6 +386,8 @@ class V2Simulation(BaseModel):
         print(f"Speed: emergency brake events (decel above |MAX_DECEL|): {self.emergency_brake_total}")
         rule_summary = ", ".join(f"{k}={v}" for k, v in sorted(self.speed_rule_counts.items()))
         print(f"Speed: rule counts (vehicle-steps): {rule_summary}")
+        if not comm.is_ideal:
+            print(f"Comm: {comm.summary_row()}")
         if speed_log is not None:
             speed_log.close()
         requested, completed, rate = stats.deadline_summary()
@@ -376,6 +415,12 @@ class V2Simulation(BaseModel):
     def margin(self) -> float:
         """要求を出し始める位置（締切の何 m 手前か）。指定が無ければ環境の既定値。"""
         return self.activation_margin if self.activation_margin is not None else self.env.default_activation_margin()
+
+    def _order_requests(self, requests: list[LCRequest]) -> list[KeyedRequest]:
+        """Phase A: 要求を調停ポリシーの順に並べる（EDF＝鍵昇順＝dist 小から／優先度なし＝発生順）。"""
+        if self.policy is Policy.EDF:
+            return EDF.order_requests(requests)
+        return FCFS.order_requests(requests)
 
     def _set_environment(self) -> None:
         """環境のグループ別流入量（総流入 Q × 必須LC比率 f から展開）に従い、流入時刻を乱数で決定（seed で決定的）。"""

@@ -52,7 +52,6 @@ class Snapshot(BaseModel):
     def capture(cls, vehicles: "list[V2CAV]", sim_time: float, mainlane_edge: str) -> "Snapshot":
         """走行中の全車両の観測値を凍結し、本線 edge の車線別 縦位置降順インデックスを作る。"""
         obs: dict[str, VehObs] = {}
-        lane_members: dict[str, list[str]] = {}
         for veh in vehicles:
             op = veh.active_operation()  # 未達成で最も deadline が近い必須LC操作（なければ None＝through）
             obs[veh.id] = VehObs(
@@ -68,8 +67,16 @@ class Snapshot(BaseModel):
                 yield_cooldown_until=veh.yield_cooldown_until,
                 yield_for=veh.yield_for,
             )
-            if veh.road == mainlane_edge and veh.lane is not None:
-                lane_members.setdefault(f"{veh.road}_{veh.lane}", []).append(veh.id)
+        return cls.assemble(obs, sim_time, mainlane_edge)
+
+    @classmethod
+    def assemble(cls, obs: dict[str, VehObs], sim_time: float, mainlane_edge: str) -> "Snapshot":
+        """観測値の集まり（走行中の全車の観測，または路側機に届いた状態報告）から、本線 edge の車線別
+        縦位置降順インデックスを作る。同じ縦位置の車は ``obs`` の順に並ぶ。"""
+        lane_members: dict[str, list[str]] = {}
+        for vid, o in obs.items():
+            if o.road == mainlane_edge and o.lane is not None:
+                lane_members.setdefault(f"{o.road}_{o.lane}", []).append(vid)
         for ids in lane_members.values():
             ids.sort(key=lambda i: cls._lane_pos_or_zero(obs[i]), reverse=True)
         return cls(sim_time=sim_time, mainlane_edge=mainlane_edge, obs=obs, lane_members=lane_members)
