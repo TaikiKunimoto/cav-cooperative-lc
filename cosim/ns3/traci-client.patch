@@ -1,0 +1,105 @@
+diff --git a/src/traci/model/traci-client.cc b/src/traci/model/traci-client.cc
+index b07b986..dc4b917 100644
+--- a/src/traci/model/traci-client.cc
++++ b/src/traci/model/traci-client.cc
+@@ -114,7 +114,19 @@ namespace ns3
+                   "Name of the network namespace to be used to launch SUMO",
+                    StringValue (""),
+                    MakeStringAccessor (&TraciClient::m_netns_name),
+-                   MakeStringChecker ());
++                   MakeStringChecker ())
++    .AddAttribute ("SumoLaunch",
++                  "Launch SUMO from ns-3. If false, connect to a SUMO instance already listening on SumoPort "
++                  "(started by another TraCI client with --num-clients).",
++                  BooleanValue (true),
++                  MakeBooleanAccessor (&TraciClient::m_sumoLaunch),
++                  MakeBooleanChecker ())
++    .AddAttribute ("SumoOrder",
++                  "TraCI client order sent with setOrder right after connecting (0 = do not send). "
++                  "Required when SUMO serves several clients.",
++                  UintegerValue (0),
++                  MakeUintegerAccessor (&TraciClient::m_sumoOrder),
++                  MakeUintegerChecker<uint32_t> ());
+   ;
+     return tid;
+   }
+@@ -133,6 +145,8 @@ namespace ns3
+     m_sumoWaitForSocket = ns3::Seconds(1.0);
+     m_vehicle_visualizer = nullptr;
+     m_netns_name = "";
++    m_sumoLaunch = true;
++    m_sumoOrder = 0;
+   }
+ 
+   TraciClient::~TraciClient(void)
+@@ -248,10 +262,12 @@ namespace ns3
+   {
+     NS_LOG_FUNCTION(this);
+ 
+-    m_sumoPort = GetFreePort(m_sumoPort);
+-
+     m_includeNode = includeNode;
+     m_excludeNode = excludeNode;
++
++    if (m_sumoLaunch)
++    {
++    m_sumoPort = GetFreePort(m_sumoPort);
+     m_sumoCommand = GetSumoCmdString();
+ 
+     if(m_netns_name != "")
+@@ -286,6 +302,39 @@ namespace ns3
+         terminateVehicleVisualizer();
+         NS_FATAL_ERROR("Can not connect to sumo via traci: " << e.what());
+       }
++    }
++    else
++    {
++      // SUMO was started by another TraCI client (--num-clients): retry until it listens on m_sumoPort,
++      // waiting at most SumoWaitForSocket in total
++      const int64_t retryUs = 200000;
++      int64_t waitedUs = 0;
++      while (true)
++        {
++          try
++            {
++              this->TraCIAPI::connect("localhost", m_sumoPort);
++              break;
++            }
++          catch (std::exception& e)
++            {
++              if (waitedUs >= m_sumoWaitForSocket.GetMicroSeconds())
++                {
++                  terminateVehicleVisualizer();
++                  NS_FATAL_ERROR("Can not connect to the running sumo on port " << m_sumoPort << ": " << e.what());
++                }
++              usleep(retryUs);
++              waitedUs += retryUs;
++            }
++        }
++      std::cout << "Sumo: connected to the running sumo on port " << m_sumoPort << std::endl;
++    }
++
++    if (m_sumoOrder > 0)
++      {
++        // with several TraCI clients, SUMO executes their commands of each step in this order
++        this->TraCIAPI::setOrder(static_cast<int>(m_sumoOrder));
++      }
+ 
+     if (m_vehicle_visualizer!=nullptr && m_vehicle_visualizer->isConnected())
+     {
+diff --git a/src/traci/model/traci-client.h b/src/traci/model/traci-client.h
+index 5dee9d5..c570338 100644
+--- a/src/traci/model/traci-client.h
++++ b/src/traci/model/traci-client.h
+@@ -144,6 +144,11 @@ private:
+ 
+   bool m_sionna = false;
+ 
++  // false: connect to a SUMO already started by another TraCI client instead of launching it
++  bool m_sumoLaunch;
++  // order sent with setOrder after connecting (0 = not sent)
++  uint32_t m_sumoOrder;
++
+ };
+ 
+ } // end namespace ns3
