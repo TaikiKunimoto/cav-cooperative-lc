@@ -20,6 +20,10 @@
 合流ランプから続く車線（加速車線・補助車線）にいて、本線へ移る速度まで加速している途中の要求車
 （``LCRequest.accelerating``）は、車線変更せず対向の順番にも加わらない（Layer1 も提供車を割り当てない）。整列と保持は続ける。
 
+ほかの車の状態（対向の相手・譲る相手の要求車）は、要求車が毎 step 放送する協調メッセージ（車車間。``v2/comm.py``）で
+知る。届いていなければ、その相手には順番を付けず、譲らない。理想通信（遅延 0・ロス 0）ではメッセージが同じ step に届き、
+通信層が無いときと同じ判断になる。同じ step の確定（``committed``）と、自車線・目標車線の隙間（車載センサ）は通信を通さない。
+
 速度は ``V2CAV.propose`` の候補として出し、``V2CAV.apply_speed_command`` が追従の候補と合わせて毎 step 1 回だけ指令する
 （最も遅い候補が勝つ。前車が近いときは追従の最大減速が、譲り・整列・保持より優先される）。
 """
@@ -28,6 +32,7 @@ from dataclasses import dataclass
 import math
 import os
 import sys
+from typing import Protocol
 
 from utils.traci_wrapper import (
     get_lane_last_step_veh_ids,
@@ -61,6 +66,8 @@ from v2.constants import (
     YIELD_MIN_SPEED,
     YIELD_ON_FRONT,
 )
+from v2.comm import CommLayer, CoopMessage
+from v2.layer1.priority import Key
 from v2.layer1.rsu import Assignment
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
@@ -88,6 +95,19 @@ class InsertionCheck:
         return self.front_ok and self.rear_ok
 
 
+class MovingVehicle(Protocol):
+    """譲りが見る要求車の状態（車の実測 ``V2CAV`` か、届いた協調メッセージ ``CoopMessage``）。"""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def lane_pos(self) -> float | None: ...
+
+    @property
+    def speed(self) -> float: ...
+
+
 class Layer2:
     """Layer2（実行層）：対向の順番・協調減速・スロット整列で gap を確保し、安全なら要求車を瞬時LCする（状態を持たない静的ロジック）。"""
 
@@ -97,6 +117,8 @@ class Layer2:
         req_by_id: dict[str, LCRequest],
         by_id: dict[str, V2CAV],
         snap: Snapshot,
+        comm: CommLayer,
+        keys: dict[str, Key],
         committed: dict[int, list[tuple[float, float]]] | None = None,
     ) -> int:
         """各要求車を EDF 順に処理し、目標車線に十分なギャップがあれば瞬時LC、残る要求は
@@ -111,8 +133,16 @@ class Layer2:
         上位の要求車の提供車を兼ねる要求車が同じ step に自力で車線を移ったときは、その提供車には譲りを出さない
         （目標車線から出ていくので、譲っても上位の要求車の隙間は変わらない）。
         POSITION_ORDER のときは、EDF 順の代わりに縦位置の前から処理する（``_processing_order``）。
+
+        通信（v2/comm.py）: ``assignments`` は提供車が受け取っている割当（理想通信では路側機の割当そのもの）、
+        ``req_by_id`` と ``snap`` は車側の今 step の実測、``keys`` は各要求車が自分で計算した調停の鍵。要求車は自力挿入の
+        結果を協調メッセージ（車車間）で放送する。対向の相手と、提供車が譲る相手の状態は、届いた最新のメッセージで知る。
         """
-        provider_of = {a.requester_id: a.provider_id for a in assignments}
+        providers_of: dict[
+            str, list[str]
+        ] = {}  # 要求車 -> その要求車の提供車だと思っている車（理想通信では高々 1 台）
+        for a in assignments:
+            providers_of.setdefault(a.requester_id, []).append(a.provider_id)
         lc_count = 0
         if committed is None:
             committed = {}  # 今stepで確定した target_lane -> (縦位置, 速度) のリスト
@@ -130,11 +160,12 @@ class Layer2:
             target_lane = Safety.next_lane(req)
             check = Layer2._insertion_check_live(requester.id, requester.speed, target_lane < req.current_lane)
             # 加速の途中の合流車は入らない（整列のために判定の結果だけ残す）
-            if (
+            resolved = (
                 not req.accelerating
                 and check.ok
                 and Layer2._slot_free(committed, target_lane, req.current_pos, requester.speed)
-            ):
+            )
+            if resolved:
                 traci.vehicle.changeLane(requester.id, target_lane, 0)
                 committed.setdefault(target_lane, []).append((req.current_pos, requester.speed))
                 changed.add(requester.id)
@@ -142,32 +173,37 @@ class Layer2:
             else:
                 unresolved.append(req)
                 checks[req.veh_id] = check
+            comm.publish(Layer2._coop_message(requester, req, target_lane, check, resolved, keys[req.veh_id]))
 
-        yielding_to: dict[str, frozenset[str]] = {}  # 優先度の高い要求車 -> 自分のために下がる対向の低い要求車
         if OPPOSITE_ORDER > 0:
-            yielding_to = Layer2._order_opposite_pairs([r for r in unresolved if not r.accelerating], by_id)
+            for req in unresolved:
+                if not req.accelerating:
+                    Layer2._order_behind_higher(by_id[req.veh_id], req, keys[req.veh_id], comm)
 
+        handled: set[str] = set()
         for req in unresolved:
             requester = by_id[req.veh_id]
-            provider_id = provider_of.get(req.veh_id)
-            provider = by_id.get(provider_id) if provider_id is not None else None
-            if provider is not None and provider.id in changed:
-                # 提供車を兼ねる要求車が今stepに自力で車線を移った（もう目標車線にいないので譲らせない）
-                provider = None
+            for provider_id in providers_of.get(req.veh_id, []):
+                # 必要なときだけ譲る: 後続側（YIELD_ON_FRONT なら前側も）の隙間不足で入れなかった要求に提供車が下がる
+                Layer2._yield_on_message(provider_id, req.veh_id, by_id, comm, snap.sim_time, changed)
+            handled.add(req.veh_id)
             check = checks[req.veh_id]
-            yield_on_front = YIELD_ON_FRONT > 0 and not check.front_ok
-            if provider is not None and yield_on_front and YIELD_ON_FRONT >= 2:
-                yield_on_front = Layer2._front_room_from_rear_slack(provider, requester, check.front_short)
-            if provider is not None and (not check.rear_ok or yield_on_front):
-                # 必要なときだけ譲る: 後続側の隙間不足で入れなかった要求に提供車が下がる。YIELD_ON_FRONT>0 なら前側の不足でも
-                # 譲り、要求車が前の車の後ろへ下がる分（前側の不足量）だけ広く空ける
-                extra = check.front_short if yield_on_front else 0.0
-                Layer2._provider_yield(provider, requester, snap.sim_time, extra)
+            yielding: frozenset[str] = frozenset()  # 自分のために下がる優先度の低い対向の要求車
+            if OPPOSITE_ORDER > 0 and not req.accelerating:
+                yielding = Layer2._lower_staying_behind(requester, req, keys[req.veh_id], comm)
             # 目標レーンのスロットに自分を縦方向で整列させ、挿入成功率を上げる
-            Layer2._requester_align_to_slot(requester, req, check, yielding_to.get(req.veh_id, frozenset()))
+            Layer2._requester_align_to_slot(requester, req, check, yielding)
             if Layer2._hold_pos(req) - req.current_pos <= HOLD_MARGIN:
                 # 締切間近でなお挿入不可: 保持の位置で止まれる速度を上限にして lane-drop 端の急停止を防ぐ（整列は続ける）
                 Layer2._hold_before_deadline(requester, req)
+        # 要求車が既に入った・要求が消えた後も、提供車に届いている情報が古いままのときは、その情報で譲る。
+        # 理想通信では届く情報が今 step のもの（入った要求車は解決済み）なので、ここで譲ることはない
+        for requester_id, provider_ids in providers_of.items():
+            if requester_id in handled:
+                continue
+            for provider_id in provider_ids:
+                if Layer2._yield_on_message(provider_id, requester_id, by_id, comm, snap.sim_time, changed):
+                    comm.yields_stale += 1
         return lc_count
 
     @staticmethod
@@ -175,12 +211,78 @@ class Layer2:
         """Layer2 で要求を処理する順。既定は EDF 順（``req_by_id`` は鍵昇順の keyed から構築済み）。
 
         POSITION_ORDER のときは縦位置の前から（同じ位置なら車両 ID の小さい方から）。同じ step に同じ車線へ入る車の
-        どちらを先に確定するか（``_slot_free``）と、対向の 2 台のどちらが下がるか（``_order_opposite_pairs``）に効く。
+        どちらを先に確定するか（``_slot_free``）と、対向の 2 台のどちらが下がるか（``_order_behind_higher``・``_ranks_above``）に効く。
         """
         requests = list(req_by_id.values())
         if POSITION_ORDER > 0:
             requests.sort(key=lambda r: (-r.current_pos, int(r.veh_id)))
         return requests
+
+    @staticmethod
+    def _ranks_above(a_key: Key, a_pos: float, a_id: str, b_key: Key, b_pos: float, b_id: str) -> bool:
+        """対向の 2 台の順番で、a を b より上（b が a の後ろへ下がる側）に置くか。``_processing_order`` と同じ順。
+
+        既定は鍵の小さい方（優先度の高い方）が上。POSITION_ORDER のときは縦位置の前の車が上（同じ位置なら車両 ID の
+        小さい方）。
+        """
+        if POSITION_ORDER > 0:
+            return (-a_pos, int(a_id)) < (-b_pos, int(b_id))
+        return a_key < b_key
+
+    @staticmethod
+    def _coop_message(
+        requester: V2CAV, req: LCRequest, next_lane: int, check: InsertionCheck, resolved: bool, key: Key
+    ) -> CoopMessage:
+        """要求車が放送する協調メッセージ（自力挿入の結果つき）。"""
+        return CoopMessage(
+            veh_id=requester.id,
+            lane=req.current_lane,
+            lane_pos=req.current_pos,
+            speed=requester.speed,
+            next_lane=next_lane,
+            deadline_pos=req.deadline_pos,
+            hold_pos=Layer2._hold_pos(req),
+            key=key,
+            accelerating=req.accelerating,
+            front_ok=check.front_ok,
+            rear_ok=check.rear_ok,
+            front_short=check.front_short,
+            resolved=resolved,
+        )
+
+    @staticmethod
+    def _yield_on_message(
+        provider_id: str,
+        requester_id: str,
+        by_id: dict[str, V2CAV],
+        comm: CommLayer,
+        now: float,
+        changed: set[str],
+    ) -> bool:
+        """提供車が、割当で知った要求車から届いた最新の協調メッセージを見て譲る。譲りの判定へ進んだら True。
+
+        メッセージが届いていない（遅延中・ロス・TTL 切れ）ときは譲らない。要求車が解決済み、または後続側の隙間が
+        足りていて前側の不足でも譲らないとき（YIELD_ON_FRONT）も譲らない。提供車を兼ねる要求車が今 step に自力で
+        車線を移ったときも譲らない（もう目標車線にいない）。要求車の位置・速度・不足量はメッセージの値（送信時点）を使う。
+        """
+        provider = by_id.get(provider_id)
+        if provider is None or provider_id in changed:
+            return False
+        message = comm.coop_from(requester_id, provider_id)
+        if message is None:
+            comm.yields_no_info += 1
+            return False
+        if message.resolved:
+            return False
+        yield_on_front = YIELD_ON_FRONT > 0 and not message.front_ok
+        if yield_on_front and YIELD_ON_FRONT >= 2:
+            yield_on_front = Layer2._front_room_from_rear_slack(provider, message, message.front_short)
+        if message.rear_ok and not yield_on_front:
+            return False
+        # 前側の不足でも譲るときは、要求車が前の車の後ろへ下がる分（前側の不足量）だけ広く空ける
+        extra = message.front_short if yield_on_front else 0.0
+        Layer2._provider_yield(provider, message, now, extra)
+        return True
 
     @staticmethod
     def _slot_free(
@@ -296,35 +398,81 @@ class Layer2:
     # --- 対向の 2 台の順番（優先度の低い方が下がる） ---
 
     @staticmethod
-    def _order_opposite_pairs(unresolved: list[LCRequest], by_id: dict[str, V2CAV]) -> dict[str, frozenset[str]]:
+    def _order_behind_higher(low: V2CAV, low_req: LCRequest, low_key: Key, comm: CommLayer) -> None:
         """隣の車線どうしで互いに相手の車線を目指す 2 台（対向の 2 台）の順番を、優先度（EDF の鍵）で決める（OPPOSITE_ORDER）。
 
-        ``unresolved`` は処理順（既定は鍵の昇順＝優先度の高い順）。各組で優先度の低い方が ``_stay_behind`` で高い方の
-        後ろへ下がり、高い方が入る場所を自分の前に残す。POSITION_ORDER のときは前の車を高い方として扱う（後ろの車が下がる）。
-        使う操作は加減速だけで車線は変えない（入れ替えのように車体がすり抜けない）。
-        戻り値は「優先度の高い要求車 -> そのために下がる低い要求車の集合」（高い方の整列で使う）。
+        優先度の低い要求車 ``low`` が、届いた協調メッセージのうち、自分より鍵の小さい（優先度の高い）対向の要求車
+        （未解決で加速の途中でない）ごとに ``_stay_behind`` で後ろへ下がり、高い方が入る場所を自分の前に残す。
+        POSITION_ORDER のときは前の車を高い方として扱う（後ろの車が下がる。``_ranks_above``）。
+        使う操作は加減速だけで車線は変えない（入れ替えのように車体がすり抜けない）。メッセージが届いていない相手には
+        順番を付けない。
         """
-        yielding_to: dict[str, set[str]] = {}
-        for j, low in enumerate(unresolved):
-            r = by_id.get(low.veh_id)
-            if r is None:
-                continue
-            for high in unresolved[:j]:
-                if not Layer2._is_opposite(low, high):
-                    continue
-                h = by_id.get(high.veh_id)
-                if h is not None and Layer2._stay_behind(r, low, h, high):
-                    yielding_to.setdefault(high.veh_id, set()).add(low.veh_id)
-        return {vid: frozenset(lows) for vid, lows in yielding_to.items()}
+        low_pos = low_req.current_pos
+        highs = [
+            m
+            for m in comm.coop_received(low.id)
+            if Layer2._ranks_above(m.key, m.lane_pos, m.veh_id, low_key, low_pos, low.id)
+            and Layer2._is_opposite(low_req, m)
+        ]
+        for high in sorted(highs, key=lambda m: m.key):
+            Layer2._stay_behind(low, low_req, high)
 
     @staticmethod
-    def _is_opposite(a: LCRequest, b: LCRequest) -> bool:
-        """隣の車線どうしで、互いに相手の今の車線へ移りたい 2 台か。"""
-        return Safety.next_lane(a) == b.current_lane and Safety.next_lane(b) == a.current_lane
+    def _lower_staying_behind(high: V2CAV, high_req: LCRequest, high_key: Key, comm: CommLayer) -> frozenset[str]:
+        """優先度の高い要求車 ``high`` のために ``_stay_behind`` で下がる、優先度の低い対向の要求車（高い方の整列で使う）。
+
+        届いた協調メッセージから、低い方が自分を相手に下がる位置にいるか（``_must_stay_behind``）を、低い方と同じ式で
+        判定する（低い方の判断を直接は知らない）。
+        """
+        hold = Layer2._hold_pos(high_req)
+        high_pos = high_req.current_pos
+        return frozenset(
+            low.veh_id
+            for low in comm.coop_received(high.id)
+            if Layer2._ranks_above(high_key, high_pos, high.id, low.key, low.lane_pos, low.veh_id)
+            and Layer2._is_opposite(high_req, low)
+            and Layer2._must_stay_behind(low.lane_pos, low.speed, low.hold_pos, high_pos, high.speed, hold)
+        )
 
     @staticmethod
-    def _stay_behind(low: V2CAV, low_req: LCRequest, high: V2CAV, high_req: LCRequest) -> bool:
-        """優先度の低い車を、優先度の高い車の後ろへ下げる。高い車の挿入を妨げる位置にいれば True を返す。
+    def _is_opposite(req: LCRequest, other: CoopMessage) -> bool:
+        """隣の車線どうしで、互いに相手の今の車線へ移りたい 2 台か（相手は未解決で加速の途中でない要求車）。"""
+        return (
+            not other.resolved
+            and not other.accelerating
+            and other.veh_id != req.veh_id
+            and Safety.next_lane(req) == other.lane
+            and other.next_lane == req.current_lane
+        )
+
+    @staticmethod
+    def _must_stay_behind(
+        low_pos: float, low_speed: float, low_hold: float, high_pos: float, high_speed: float, high_hold: float
+    ) -> bool:
+        """優先度の低い車が ``_stay_behind`` で高い車のために下がるか（``_stay_behind`` の戻り値と同じ判定）。
+
+        高い車の挿入を妨げる位置にいるか、締切前の保持の区間で高い車の入る場所の手前に止まれるときに下がる。止まった
+        高い車の入る場所の手前で止まれず、自分の保持の位置がその 1 台分より先にある車は、下がらずに通り過ぎる。
+        """
+        clearance = VEH_LENGTH + MIN_GAP + 2 * LC_SAFETY_MARGIN  # 1 台分（車長 ＋ minGap ＋ 余裕）
+        slot = high_hold - clearance  # 低い車が止まってよい一番前
+        can_stop = low_pos <= slot and low_speed**2 <= 2 * abs(MAX_DECEL) * (slot - low_pos)
+        reserved = can_stop and high_hold - low_pos <= HOLD_MARGIN
+        front_gap = (low_pos - VEH_LENGTH) - high_pos - MIN_GAP  # 高い車の前端から低い車の後端まで（minGap 控除済み）
+        if front_gap >= Safety.net_required(high_speed, low_speed):
+            return reserved
+        rear_gap = (high_pos - VEH_LENGTH) - low_pos - MIN_GAP  # 低い車の前端から高い車の後端まで（minGap 控除済み）
+        if rear_gap >= Safety.net_required(low_speed, high_speed) + LC_SAFETY_MARGIN:
+            return reserved
+        if rear_gap >= 0.0 or high_speed >= YIELD_MIN_SPEED or low_pos > high_pos:
+            return True
+        return can_stop or low_hold - high_pos < clearance
+
+    @staticmethod
+    def _stay_behind(low: V2CAV, low_req: LCRequest, high: CoopMessage) -> bool:
+        """優先度の低い車を、優先度の高い車（届いた協調メッセージの位置・速度・保持の位置）の後ろへ下げる。
+
+        下げたら True（高い車の側は同じ判定を ``_must_stay_behind`` で行う）。
 
         締切の位置は高い車に残す: 2 台とも締切まで来ると同じ位置で止まり、前にいた低い車も追いつかれて横に並ぶ。
         そこで締切前の保持の区間では、低い車は締切の 1 台分手前（車長 ＋ minGap ＋ 余裕 2·LC_SAFETY_MARGIN）で
@@ -346,8 +494,8 @@ class Layer2:
           その 1 台分より先にあれば、止まらずに通り過ぎる（高い車はそのあと後ろへ入れる）。そうでなければ
           その場で止まり、それ以上前へ出ない（2 台の保持の位置が同じときは、前へ抜けても高い車の位置を塞ぐため）。
         """
-        low_pos, high_pos = low_req.current_pos, high_req.current_pos
-        high_hold = Layer2._hold_pos(high_req)  # 高い車が保持で止まる位置
+        low_pos, high_pos = low_req.current_pos, high.lane_pos
+        high_hold = high.hold_pos  # 高い車が保持で止まる位置
         clearance = VEH_LENGTH + MIN_GAP + 2 * LC_SAFETY_MARGIN  # 1 台分（車長 ＋ minGap ＋ 余裕）
         slot = high_hold - clearance  # 低い車が止まってよい一番前
         # 低い車が最大減速で slot の手前に止まれるか（止まれない車には位置を残させず、通り過ぎさせる）
@@ -384,7 +532,7 @@ class Layer2:
     # --- 提供車の協調減速 ---
 
     @staticmethod
-    def _provider_yield(provider: V2CAV, requester: V2CAV, now: float, extra: float = 0.0) -> None:
+    def _provider_yield(provider: V2CAV, requester: MovingVehicle, now: float, extra: float = 0.0) -> None:
         """提供車が要求車の後方に挿入可能な隙間を作る（必要なときだけ・有界に譲る）。
 
         呼ばれるのは、要求車の自力挿入が「後続側の隙間不足」で落ちたときだけ（先行側の不足や整列で解ける場合は
@@ -424,7 +572,7 @@ class Layer2:
         p.propose("yield", target, YIELD_DECEL)
 
     @staticmethod
-    def _yield_to_stopped(provider: V2CAV, requester: V2CAV) -> None:
+    def _yield_to_stopped(provider: V2CAV, requester: MovingVehicle) -> None:
         """止まった要求車を入れる: 提供車は、入る場所の手前（``Safety.stop_pos_behind``）で HOLD_DECEL の減速で止まれる速度を
         上限にして走る（締切前の保持と同じ式）。間の車が通り過ぎて隙間ができたら、要求車が挿入判定どおりに入る。
 
@@ -443,7 +591,7 @@ class Layer2:
         provider.propose("yield", v_cap, abs(MAX_DECEL))
 
     @staticmethod
-    def _front_room_from_rear_slack(provider: V2CAV, requester: V2CAV, front_short: float) -> bool:
+    def _front_room_from_rear_slack(provider: V2CAV, requester: MovingVehicle, front_short: float) -> bool:
         """前側の不足分まで空ける譲り（YIELD_ON_FRONT=2）を、提供車の後ろの車の余裕で賄えるか。
 
         提供車が下がって要求車との間に空ける量（必要量 ＋ 前側の不足量 − 今の隙間）を、提供車の後続が
