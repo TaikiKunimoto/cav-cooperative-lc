@@ -158,6 +158,16 @@ class V2CAV(BaseModel):
         stats.calculate_vehicle_average_speed("", self.speed_history)
         self.record_deadline_outcome(stats, collided)
 
+    def counts_in_deadline_stats(self) -> bool:
+        """この車の操作を締切達成の集計と要求・失敗の個票に入れるか。障害物になった車は入れない。
+
+        障害物になった車は要求を出さず（``LCRequest.from_obs``）、調停の対象から外れる。故障や事故で止まった車の
+        車線変更は手法が果たすべき要求ではないので、母数からも外す（封鎖を必須LC車に当てる環境で、障害物の車自身の
+        要求が未完了として数えられないように）。障害物の計測の操作の個票（``ObstacleMetrics.op_rows``）には
+        is_obstacle を付けて残る。
+        """
+        return not self.is_obstacle
+
     def record_deadline_outcome(self, stats: "SimulationStatistics", collided: bool) -> None:
         """活性化した必須LC操作について、締切達成（完了数/要求数）を統計へ記録する（F3）。
 
@@ -168,7 +178,10 @@ class V2CAV(BaseModel):
         stuck で running のまま終わった車は完了せず要求のみ計上＝未完了（incomplete）として現れる
         （テレポート無効方針 §2.4.1 と整合）。出口時とシミュレーション終了時の双方から呼ばれ、
         出口/残存いずれの車も一度だけ計上される。
+        障害物になった車の操作は数えない（その車は要求を取り下げ、調停の対象から外れている。``counts_in_deadline_stats``）。
         """
+        if not self.counts_in_deadline_stats():
+            return
         requested = [op for op in self.operations if not op.is_avoidance and not op.is_return and op.activated]
         if requested:
             completed = sum(1 for op in requested if op.completed_in_time)
@@ -190,8 +203,10 @@ class V2CAV(BaseModel):
         回避操作（is_avoidance 列で判別）も同じ分類で記録する（Bシナリオの失敗の透明性）。
         phase: "exit"=範囲外へ退出した時点 / "end"=終了時に running のまま。分類は
         COLLIDED（衝突関与）／TIMEOUT_STUCK（終了時未完了＝立ち往生）／
-        EXITED_INCOMPLETE（未完了のまま退出。通常起きない計測異常の検知用）。
+        EXITED_INCOMPLETE（未完了のまま退出。通常起きない計測異常の検知用）。障害物になった車は出さない。
         """
+        if not self.counts_in_deadline_stats():
+            return []
         rows: list[dict[str, Any]] = []
         for op in self.operations:
             if not op.activated or op.is_return:
@@ -258,7 +273,10 @@ class V2CAV(BaseModel):
         を計算できるよう生値のまま出力する。未完了要求は completion_* が空欄になる。
         締切の手前で待った記録（hold_* / order_steps / min_speed / stopped_time）は ``record_wait_rule`` と
         ``update_request_speed`` が数えた値。非協調（Layer2 が動かない）では hold_steps・order_steps は 0。
+        障害物になった車は出さない。
         """
+        if not self.counts_in_deadline_stats():
+            return []
         rows: list[dict[str, Any]] = []
         for op in self.operations:
             if op.is_avoidance or op.is_return or not op.activated:

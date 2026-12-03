@@ -28,3 +28,6 @@ scripts/eval/out/excel/
 scripts/eval/out/before_100pct/
 scripts/eval/out/tsk143/f1/logs/
 scripts/eval/out/tsk143/*_runner.log
+scripts/eval/out/tsk165/raw/
+scripts/eval/out/tsk165/logs/
+scripts/eval/out/tsk165/manifest.json
