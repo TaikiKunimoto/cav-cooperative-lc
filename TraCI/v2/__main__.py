@@ -59,18 +59,26 @@ def _apply_constant_overrides(argv: list[str]) -> dict[str, float]:
 CONSTANT_OVERRIDES = _apply_constant_overrides(sys.argv[1:])
 
 from v2.constants import ACTIVATION_MARGIN  # noqa: E402  上書き後に束縛する
+from v2.cosim import Ns3Link  # noqa: E402
 from v2.environment import ENVIRONMENTS  # noqa: E402
 from v2.obstacle import Obstacle  # noqa: E402
 from v2.policy import Policy  # noqa: E402
 from v2.simulation import OUTPUT_DIR, V2Simulation  # noqa: E402
 
 SIMULATION_TIME: float = 600.0  # シミュレーション時間[s]
+COSIM_CONNECT_TIMEOUT: float = 120.0  # [s] ns-3 が繋いでくるのを待つ時間
 
 
-def _start_sim(sumo_binary: str, sumocfg: str) -> None:
+def _start_sim(sumo_binary: str, sumocfg: str, sumo_port: int | None = None) -> None:
     # --time-to-teleport -1: 全制御を traci で行うため SUMO の jam-teleport を無効化
     # （障害物=停止車両が除去されない／stuck 車は running として残り失敗信号が明確になる）
-    traci.start([sumo_binary, "-c", sumocfg, "--time-to-teleport", "-1"])
+    cmd = [sumo_binary, "-c", sumocfg, "--time-to-teleport", "-1"]
+    if sumo_port is None:
+        traci.start(cmd)
+    else:
+        # ns-3 連携: ns-3 が 2 番目の TraCI クライアントとして同じ SUMO に繋ぐ。各 step の命令は v2（順番 1）が先
+        traci.start([*cmd, "--num-clients", "2"], port=sumo_port)
+        traci.setOrder(1)
     print("Simulation started")
 
 
@@ -89,6 +97,20 @@ def _get_options() -> tuple[optparse.Values, list[str]]:
         choices=[p.value for p in Policy],
         default=Policy.EDF.value,
         help="arbitration policy: edf=提案 / none=優先度なし / off=非協調(LC2013) (default: edf)",
+    )
+    parser.add_option(
+        "--cosim-port",
+        dest="cosim_port",
+        type="int",
+        default=None,
+        help="ns-3 との閉ループ連携: ns-3（cosim/ns3/v2-cosim.cc）を待ち受ける port。--sumo-port と一緒に指定する",
+    )
+    parser.add_option(
+        "--sumo-port",
+        dest="sumo_port",
+        type="int",
+        default=None,
+        help="ns-3 との閉ループ連携: SUMO の TraCI の port（ns-3 もここに繋ぐ）",
     )
     parser.add_option(
         "--activation-margin",
@@ -138,8 +160,15 @@ if __name__ == "__main__":
     policy = Policy(options.policy)
     if options.activation_margin is not None and options.activation_margin <= 0:
         sys.exit(f"--activation-margin は正の値で指定してください（受け取り: {options.activation_margin}）")
+    if (options.cosim_port is None) != (options.sumo_port is None):
+        sys.exit(
+            "--cosim-port と --sumo-port は一緒に指定してください"
+            f"（受け取り: --cosim-port {options.cosim_port}, --sumo-port {options.sumo_port}）"
+        )
 
     filename = _create_file_name(env.name, total_inflow, mlc_ratio, seed, policy)
+    if options.cosim_port is not None:
+        filename += "_ns3"
     if options.activation_margin is not None and options.activation_margin != ACTIVATION_MARGIN:
         filename += f"_am{int(options.activation_margin)}"
     if CONSTANT_OVERRIDES:
@@ -151,7 +180,12 @@ if __name__ == "__main__":
     obstacle = Obstacle.from_spec(options.obstacle) if options.obstacle is not None else None
 
     sumo_binary = checkBinary("sumo" if options.nogui else "sumo-gui")
-    _start_sim(sumo_binary, env.sumocfg)
+    # ns-3 連携では，SUMO を起動する前に ns-3 用の port で待ち受ける（ns-3 は先にこちらへ，次に SUMO へ繋ぐ）
+    link = Ns3Link.listen(options.cosim_port) if options.cosim_port is not None else None
+    _start_sim(sumo_binary, env.sumocfg, options.sumo_port)
+    if link is not None:
+        link.accept(COSIM_CONNECT_TIMEOUT)
+        print(f"ns-3 connected (bridge port {link.port}, sumo port {options.sumo_port})")
     sim = V2Simulation(
         simulation_time=SIMULATION_TIME,
         env=env,
@@ -162,4 +196,4 @@ if __name__ == "__main__":
         policy=policy,
         activation_margin=options.activation_margin,
     )
-    sim.run(stats)
+    sim.run(stats, link)
