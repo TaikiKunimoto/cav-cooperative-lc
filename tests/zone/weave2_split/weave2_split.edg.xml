@@ -1,0 +1,11 @@
+<!-- 区間の連なり（v2/zone.py）の検査用: config/v2/weave2 の WeaveZone を 300 m の位置で 2 本の edge に切ったもの -->
+<edges>
+    <edge id="MainApproach" from="MainStart" to="WeaveStart" numLanes="2" speed="27.78" length="500.00" priority="10" spreadType="center"/>
+    <edge id="WeaveZoneA" from="WeaveStart" to="WeaveMid" numLanes="4" speed="27.78" length="300.00" priority="10" spreadType="center"/>
+    <edge id="WeaveZoneB" from="WeaveMid" to="WeaveEnd" numLanes="4" speed="27.78" length="310.00" priority="10" spreadType="center"/>
+    <edge id="MainLane" from="WeaveEnd" to="End" numLanes="2" speed="27.78" length="200.00" priority="10" spreadType="center"/>
+    <edge id="OnRampBottom" from="OnRampBottomStart" to="WeaveStart" numLanes="1" speed="11.11" length="300.00" priority="1" spreadType="center" shape="-300.00,-20.00 -100.00,-20.00 -87.50,-18.91 -75.00,-16.18 -62.50,-12.62 -50.00,-9.07 -37.50,-6.34 -25.00,-5.25 0.00,-5.25"/>
+    <edge id="OffRampBottom" from="WeaveEnd" to="OffRampBottomEnd" numLanes="1" speed="27.78" length="200.00" priority="1" spreadType="center" shape="610.00,-5.25 613.33,-5.62 616.67,-6.54 620.00,-7.75 623.33,-8.96 626.67,-9.88 630.00,-10.25 810.00,-10.25"/>
+    <edge id="OnRampTop" from="OnRampTopStart" to="WeaveStart" numLanes="1" speed="11.11" length="300.00" priority="1" spreadType="center" shape="-300.00,20.00 -100.00,20.00 -87.50,18.91 -75.00,16.18 -62.50,12.62 -50.00,9.07 -37.50,6.34 -25.00,5.25 0.00,5.25"/>
+    <edge id="OffRampTop" from="WeaveEnd" to="OffRampTopEnd" numLanes="1" speed="27.78" length="200.00" priority="1" spreadType="center" shape="610.00,5.25 613.33,5.62 616.67,6.54 620.00,7.75 623.33,8.96 626.67,9.88 630.00,10.25 810.00,10.25"/>
+</edges>

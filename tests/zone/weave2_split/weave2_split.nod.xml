@@ -1,0 +1,12 @@
+<!-- 区間の連なり（v2/zone.py）の検査用: config/v2/weave2 の WeaveZone を 300 m の位置で 2 本の edge に切ったもの -->
+<nodes>
+    <node id="MainStart" x="-500.00" y="0.00" type="dead_end"/>
+    <node id="WeaveStart" x="0.00" y="0.00" type="priority"/>
+    <node id="WeaveMid" x="300.00" y="0.00" type="priority"/>
+    <node id="WeaveEnd" x="610.00" y="0.00" type="priority"/>
+    <node id="End" x="810.00" y="0.00" type="dead_end"/>
+    <node id="OnRampBottomStart" x="-300.00" y="-20.00" type="dead_end"/>
+    <node id="OnRampTopStart" x="-300.00" y="20.00" type="dead_end"/>
+    <node id="OffRampBottomEnd" x="810.00" y="-10.25" type="dead_end"/>
+    <node id="OffRampTopEnd" x="810.00" y="10.25" type="dead_end"/>
+</nodes>

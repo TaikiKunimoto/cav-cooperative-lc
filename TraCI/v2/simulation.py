@@ -18,7 +18,6 @@ from simulationStatistics.simulation_statistics import SimulationStatistics
 from utils.traci_wrapper import (
     get_colliding_veh_id_list,
     get_edge_lane_number,
-    get_lane_length,
     get_sim_arrived_veh_id_list,
     get_sim_departed_veh_id_list,
     get_sim_time,
@@ -46,6 +45,7 @@ from v2.policy import Policy
 from v2.snapshot import Snapshot
 from v2.speed import RuleTrace, SpeedLog
 from v2.v2_cav import V2CAV
+from v2.zone import Zone
 
 if "SUMO_HOME" in os.environ:
     tools = os.path.join(os.environ["SUMO_HOME"], "tools")
@@ -104,10 +104,18 @@ class V2Simulation(BaseModel):
     speed_rule_counts: dict[str, int] = Field(default_factory=dict)  # 速度指令で採用した規則名 → 車両・step 数
     # 各車線の待ち行列（流入レーン選択の負荷分散に使う）。レーンは環境により可変なので動的に作る
     lane_queues: dict[str, list[str]] = Field(default_factory=dict)  # 投入レーン（"<edge>_<レーン>"）ごとの未発進の車
+    zone: Zone | None = None  # 調停区間（run の始めに道路網から作る。v2/zone.py）
 
     def run(self, stats: SimulationStatistics, link: Ns3Link | None = None) -> None:
         """1 run を最後まで回す。``link`` を渡すと，通信の受信を ns-3 との閉ループ連携で決める（v2/cosim.py）。"""
-        self._set_environment()
+        zone = Zone.build(self.env)  # 区間の長さを環境の定義と照合する
+        self.zone = zone
+        self._set_environment(zone)
+        if self.obstacle is not None and not zone.is_single_edge:
+            raise ValueError(
+                f"突発障害物は edge 1 本の区間でだけ使えます（環境 {self.env.name} の区間は "
+                f"{len(zone.spans)} 本の edge: {', '.join(s.edge for s in zone.spans)}）"
+            )
         # 突発障害物。発生後、本線レーン数はエスカレーションの回避先選択に使う
         obstacle_num_lanes = get_edge_lane_number(self.env.mainlane_edge) if self.obstacle is not None else 0
         obstacle_placed_pos: float | None = None
@@ -211,7 +219,7 @@ class V2Simulation(BaseModel):
                     if vid in self.canceled_vehicles:
                         self.canceled_vehicles.remove(vid)
 
-                veh.update_self_observation()  # 自車両の状態更新
+                veh.update_self_observation(zone)  # 自車両の状態更新（区間の中の位置は区間の座標に直す）
                 # TODO: ここ本当に必要か，一回で良いのか？
                 veh.update_activation(self.env.mainlane_edge, self.margin())  # 活性化を一度だけ記録
                 veh.update_deadline_achievement(self.env.mainlane_edge)  # 締切までに目標到達したら一度だけ記録（F3）
@@ -338,7 +346,7 @@ class V2Simulation(BaseModel):
                 ] = {}  # この step に確定した車線変更（必須と任意で共有）
                 total_lc += Layer2.execute_pairs(believed, req_by_id, by_id, snap, comm, req_keys, committed)
                 # 任意の車線変更（速度利得）。必須の車線変更のあとに、同じ確定を見て行う
-                Discretionary.execute(by_id, req_by_id, snap, committed, discretionary, comm)
+                Discretionary.execute(by_id, req_by_id, snap, committed, discretionary, zone, comm)
 
             # --- 速度指令の確定: 追従と Layer2 の候補から次 step の速度を 1 つ決め、全車 1 回だけ setSpeed する ---
             if not self.policy.is_noncooperative:
@@ -450,13 +458,14 @@ class V2Simulation(BaseModel):
             return EDF.order_requests(requests)
         return FCFS.order_requests(requests)
 
-    def _set_environment(self) -> None:
-        """環境のグループ別流入量（総流入 Q × 必須LC比率 f から展開）に従い、流入時刻を乱数で決定（seed で決定的）。"""
-        # 締切 D は「区間（本線 edge）の終端」。道路網は区間長ちょうどで作るので、環境の定義と食い違えば止める
-        actual_length = get_lane_length(f"{self.env.mainlane_edge}_0")
-        self.env.check_measured_length(actual_length)
+    def _set_environment(self, zone: Zone) -> None:
+        """環境のグループ別流入量（総流入 Q × 必須LC比率 f から展開）に従い、流入時刻を乱数で決定（seed で決定的）。
+
+        区間の長さ（締切 D の基準）は ``Zone.build`` が道路網から測り、環境の定義と照合済み。
+        """
+        edges = "" if zone.is_single_edge else f" (edges {' + '.join(s.edge for s in zone.spans)})"
         print(
-            f"[env] mainlane {self.env.mainlane_edge}: measured length {actual_length:.2f} m, "
+            f"[env] mainlane {self.env.mainlane_edge}{edges}: measured length {zone.length:.2f} m, "
             f"activation margin {self.margin():.1f} m"
         )
         for group, rate in self.env.group_rates(self.total_inflow, self.mlc_ratio):
@@ -492,7 +501,8 @@ class V2Simulation(BaseModel):
         for group, depart_times in self.group_depart_times:
             if sumo_time not in depart_times:
                 continue
-            depart_edge = group.depart_edge if group.depart_edge is not None else self.env.mainlane_edge
+            default_edge = self.zone.first_edge if self.zone is not None else self.env.mainlane_edge
+            depart_edge = group.depart_edge if group.depart_edge is not None else default_edge
             depart_lane = self._get_depart_lane(depart_edge, group.depart_lanes)
             traci.vehicle.add(
                 vehID=str(self.veh_id),

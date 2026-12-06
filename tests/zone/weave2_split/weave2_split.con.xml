@@ -1,0 +1,15 @@
+<!-- 区間の連なり（v2/zone.py）の検査用: config/v2/weave2 の WeaveZone を 300 m の位置で 2 本の edge に切ったもの -->
+<connections>
+    <connection from="MainApproach" to="WeaveZoneA" fromLane="0" toLane="1"/>
+    <connection from="MainApproach" to="WeaveZoneA" fromLane="1" toLane="2"/>
+    <connection from="OnRampBottom" to="WeaveZoneA" fromLane="0" toLane="0"/>
+    <connection from="OnRampTop" to="WeaveZoneA" fromLane="0" toLane="3"/>
+    <connection from="WeaveZoneA" to="WeaveZoneB" fromLane="0" toLane="0"/>
+    <connection from="WeaveZoneA" to="WeaveZoneB" fromLane="1" toLane="1"/>
+    <connection from="WeaveZoneA" to="WeaveZoneB" fromLane="2" toLane="2"/>
+    <connection from="WeaveZoneA" to="WeaveZoneB" fromLane="3" toLane="3"/>
+    <connection from="WeaveZoneB" to="MainLane" fromLane="1" toLane="0"/>
+    <connection from="WeaveZoneB" to="MainLane" fromLane="2" toLane="1"/>
+    <connection from="WeaveZoneB" to="OffRampBottom" fromLane="0" toLane="0"/>
+    <connection from="WeaveZoneB" to="OffRampTop" fromLane="3" toLane="0"/>
+</connections>

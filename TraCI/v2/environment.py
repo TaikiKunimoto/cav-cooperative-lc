@@ -11,9 +11,10 @@
 
 from typing import NamedTuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from v2.constants import ACTIVATION_MARGIN
+from v2.zone import ZoneEdge
 
 
 class Group(BaseModel):
@@ -44,8 +45,16 @@ class Environment(BaseModel):
 
     name: str
     sumocfg: str  # config パス（cwd=TraCI からの相対）
-    mainlane_edge: str  # 本線 edge（pos・締切の基準・lane_members のキー）
-    mainlane_length: float  # 本線長
+    # 調停区間の名前（pos・締切の基準・lane_members のキー）。edge 1 本の区間（zone_edges を空にする）では、その edge の ID
+    mainlane_edge: str
+    mainlane_length: float  # 区間の長さ（道路網から測った長さと実行開始時に照合する）
+    # 区間を作る edge の並び（v2/zone.py）。空なら mainlane_edge の 1 本。複数の edge の区間では、締切・目標車線・縦位置は
+    # すべて区間の座標（区間の車線番号・区間の始まりからの縦位置）で与える
+    zone_edges: tuple[ZoneEdge, ...] = ()
+    # この環境だけで使う定数の上書き（v2/constants.py の名前 → 値）。起動時に --set より先に適用し、--set が優先する。
+    # 速度に合わせて決まる保持の距離 HOLD_MARGIN（最高速度から HOLD_DECEL で止まれる距離）のように、環境の形で値が
+    # 決まるものだけに使う
+    constants: dict[str, float] = Field(default_factory=dict)
     groups: tuple[Group, ...]
     # 本線 edge のうち終端で本線へ続くレーン（through 車が走り続けてよいレーン）。突発障害物の回避先の選択と、
     # 回避後に本線へ戻る操作の目標に使う（出口車線・加速車線は含めない）
@@ -246,4 +255,21 @@ WEAVE = Environment(
     ),
 )
 
-ENVIRONMENTS: dict[str, Environment] = {e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE)}
+# --- 検査用（評価には使わない）: weave2 の WeaveZone を 300 m の位置で WeaveZoneA・WeaveZoneB の 2 本に切った道路網
+# （tests/zone/weave2_split）。区間の連なり（v2/zone.py）で edge をまたぐ処理が、weave2 とほぼ同じ結果になることを確かめる。
+# 区間の長さと締切は、つなぎ目の内部レーン（0.1 m）の分だけ weave2 より長い ---
+_WEAVE2_SPLIT_LENGTH = 610.1
+WEAVE2_SPLIT = WEAVE2.model_copy(
+    update={
+        "name": "weave2_split",
+        "sumocfg": "../tests/zone/weave2_split/weave2_split.sumocfg",
+        "zone_edges": (ZoneEdge(edge="WeaveZoneA"), ZoneEdge(edge="WeaveZoneB")),
+        "mainlane_length": _WEAVE2_SPLIT_LENGTH,
+        "groups": tuple(
+            g.model_copy(update={"deadline_pos": _WEAVE2_SPLIT_LENGTH}) if g.deadline_pos is not None else g
+            for g in WEAVE2.groups
+        ),
+    }
+)
+
+ENVIRONMENTS: dict[str, Environment] = {e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE, WEAVE2_SPLIT)}
