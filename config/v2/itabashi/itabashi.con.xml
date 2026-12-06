@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<connections>
+    <connection from="IK_C2In" to="IK_Zone" fromLane="0" toLane="0"/>
+    <connection from="IK_C2In" to="IK_Zone" fromLane="1" toLane="1"/>
+    <connection from="IK_Rt5In" to="IK_Zone" fromLane="0" toLane="2"/>
+    <connection from="IK_Rt5In" to="IK_Zone" fromLane="1" toLane="3"/>
+    <connection from="IK_Zone" to="IK_Rt5Out" fromLane="0" toLane="0"/>
+    <connection from="IK_Zone" to="IK_Rt5Out" fromLane="1" toLane="1"/>
+    <connection from="IK_Zone" to="IK_C2Out" fromLane="2" toLane="0"/>
+    <connection from="IK_Zone" to="IK_C2Out" fromLane="3" toLane="1"/>
+</connections>

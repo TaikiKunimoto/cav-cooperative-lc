@@ -19,7 +19,7 @@
 
 - `TraCI/v2/` — 提案手法（統一調停）。`python -m v2`。v1 に依存しない自己完結パッケージ。`layer1/`（調停）・`layer2/`（実行）・`environment.py`（評価環境の形状）・`simulation.py`（毎 step のメインループ）
 - `TraCI/v1/` — ベースライン（卒論手法 `custom`・LC2013 `default`・`simple`）。**凍結: 今後は使わない**
-- `config/v2/<env>/` — 評価環境（diverge / merge / straight / weave / weave2）の net・rou
+- `config/v2/<env>/` — 評価環境（diverge / merge / straight / weave / weave2，実在の JCT の hakozaki / itabashi）の net・rou。実在の JCT の網は OSM の派生データ（ODbL，各フォルダの `NOTICE.md`）
 - `scripts/eval/` — 評価スイープ・集計・作図・Excel（`/eval-sweep` スキル，運用ルールは `docs/評価運用SOP.md`）
 - `tests/golden/` — 挙動不変を確かめる golden-master（v1・v2）
 - `docs/` — `spec/`（現行コードの仕様。v2 を読む・直すときはまずここ），実装計画（`実装計画_EDF統一調停_確定版.md` は設計時の仕様），評価運用 SOP

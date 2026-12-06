@@ -255,6 +255,107 @@ WEAVE = Environment(
     ),
 )
 
+# --- 実在の JCT（首都高）。道路網は OpenStreetMap から作った（config/v2/<env>/NOTICE.md。Map data © OpenStreetMap contributors,
+# ODbL 1.0）。左側通行（lane 0 = 左端）、制限速度 60 km/h。3 か所とも区間に入った時点で要求を出す。合流の加速（ramp_lanes）は
+# 使わない（合流の速度 MERGE_SPEED が制限速度より速い）。保持の距離 HOLD_MARGIN は、5 環境と同じく「最高速度から HOLD_DECEL で
+# 止まれる距離」を制限速度に当てはめた値 16.67²/(2·2.5)≈55.6 m を切り上げる。区間長と締切は道路網から測った長さ ---
+_JCT_CONSTANTS = {"HOLD_MARGIN": 56.0}
+
+# 箱崎 JCT（6号向島線 下り）: C1 内回りからのランプ（2 車線、40 km/h）が左、C1 外回りからの本線（2 車線）が右で並んで 4 車線の区間
+# HZ_Zone（153.47 m）になり、区間の終わりで lane0 → 9号（左の分岐）、lane1・2 → 6号、lane3 → 9号（右の分岐）に分かれる。
+# 合流点の手前でランプが本線と並走する部分は別の edge なので、そこでは車線を移れない。
+# 行き先は来た側の 2 車線の中で決まる（首都高の案内）: ランプ側は lane0 = 9号・lane1 = 6号、本線側は lane2 = 6号・lane3 = 9号。
+# 必須LC は来た側の 2 車線の中の 1 回。入る車線ごとにグループを分け、もう行き先の車線にいる車は必須LC を持たない ---
+_HZ_LENGTH = 153.47
+HAKOZAKI = Environment(
+    name="hakozaki",
+    sumocfg="../config/v2/hakozaki/hakozaki.sumocfg",
+    mainlane_edge="HZ_Zone",
+    mainlane_length=_HZ_LENGTH,
+    through_lanes=(1, 2),  # 6号向島線へ続く車線
+    request_at_entry=True,
+    constants=_JCT_CONSTANTS,
+    groups=(
+        # 必須LC なし（入った車線が行き先の車線）
+        Group(name="inner_9", route="HZ_Inner_to_9L", weight=1.0, depart_edge="HZ_InnerRamp", depart_lanes=(0,)),
+        Group(name="inner_6", route="HZ_Inner_to_6", weight=1.0, depart_edge="HZ_InnerRamp", depart_lanes=(1,)),
+        Group(name="outer_6", route="HZ_Outer_to_6", weight=1.0, depart_edge="HZ_OuterMain", depart_lanes=(0,)),
+        Group(name="outer_9", route="HZ_Outer_to_9R", weight=1.0, depart_edge="HZ_OuterMain", depart_lanes=(1,)),
+        # 必須LC（来た側の 2 車線の中で 1 回）
+        Group(
+            name="inner_to_6",
+            route="HZ_Inner_to_6",
+            weight=1.0,
+            target_lane=1,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_InnerRamp",
+            depart_lanes=(0,),
+        ),
+        Group(
+            name="inner_to_9",
+            route="HZ_Inner_to_9L",
+            weight=1.0,
+            target_lane=0,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_InnerRamp",
+            depart_lanes=(1,),
+        ),
+        Group(
+            name="outer_to_9",
+            route="HZ_Outer_to_9R",
+            weight=1.0,
+            target_lane=3,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_OuterMain",
+            depart_lanes=(0,),
+        ),
+        Group(
+            name="outer_to_6",
+            route="HZ_Outer_to_6",
+            weight=1.0,
+            target_lane=2,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_OuterMain",
+            depart_lanes=(1,),
+        ),
+    ),
+)
+
+# 板橋 JCT〜熊野町 JCT（C2 内回り・5号池袋線 上り）: C2 内回り（2 車線）が左、5号上り（2 車線）が右で合流して 4 車線の区間
+# IK_Zone（529.47 m）になり、区間の終わりで lane0・1 → 5号上り（都心方面）、lane2・3 → C2 内回り（山手トンネル方面）に分かれる。
+# 行き先を変えない C2 と 5号の車が互いに 2 車線を横切る（交差の形）。必須LC の目標は行き先の 2 車線のうち近い方 ---
+_IK_LENGTH = 529.47
+ITABASHI = Environment(
+    name="itabashi",
+    sumocfg="../config/v2/itabashi/itabashi.sumocfg",
+    mainlane_edge="IK_Zone",
+    mainlane_length=_IK_LENGTH,
+    through_lanes=(0, 1, 2, 3),  # 分岐の両側とも本線
+    request_at_entry=True,
+    constants=_JCT_CONSTANTS,
+    groups=(
+        Group(name="c2_to_rt5", route="IK_C2_to_Rt5", weight=1.0, depart_edge="IK_C2In"),
+        Group(name="rt5_to_c2", route="IK_Rt5_to_C2", weight=1.0, depart_edge="IK_Rt5In"),
+        # C2 → C2（lane0・1 → lane2 へ 1〜2 回）、5号 → 5号（lane2・3 → lane1 へ 1〜2 回）
+        Group(
+            name="c2_to_c2",
+            route="IK_C2_to_C2",
+            weight=1.0,
+            target_lane=2,
+            deadline_pos=_IK_LENGTH,
+            depart_edge="IK_C2In",
+        ),
+        Group(
+            name="rt5_to_rt5",
+            route="IK_Rt5_to_Rt5",
+            weight=1.0,
+            target_lane=1,
+            deadline_pos=_IK_LENGTH,
+            depart_edge="IK_Rt5In",
+        ),
+    ),
+)
+
 # --- 検査用（評価には使わない）: weave2 の WeaveZone を 300 m の位置で WeaveZoneA・WeaveZoneB の 2 本に切った道路網
 # （tests/zone/weave2_split）。区間の連なり（v2/zone.py）で edge をまたぐ処理が、weave2 とほぼ同じ結果になることを確かめる。
 # 区間の長さと締切は、つなぎ目の内部レーン（0.1 m）の分だけ weave2 より長い ---
@@ -272,4 +373,6 @@ WEAVE2_SPLIT = WEAVE2.model_copy(
     }
 )
 
-ENVIRONMENTS: dict[str, Environment] = {e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE, WEAVE2_SPLIT)}
+ENVIRONMENTS: dict[str, Environment] = {
+    e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE, HAKOZAKI, ITABASHI, WEAVE2_SPLIT)
+}

@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<connections>
+    <connection from="HZ_InnerRamp" to="HZ_Zone" fromLane="0" toLane="0"/>
+    <connection from="HZ_InnerRamp" to="HZ_Zone" fromLane="1" toLane="1"/>
+    <connection from="HZ_OuterMain" to="HZ_Zone" fromLane="0" toLane="2"/>
+    <connection from="HZ_OuterMain" to="HZ_Zone" fromLane="1" toLane="3"/>
+    <connection from="HZ_Zone" to="HZ_Exit9L" fromLane="0" toLane="0"/>
+    <connection from="HZ_Zone" to="HZ_Route6" fromLane="1" toLane="0"/>
+    <connection from="HZ_Zone" to="HZ_Route6" fromLane="2" toLane="1"/>
+    <connection from="HZ_Zone" to="HZ_Exit9R" fromLane="3" toLane="0"/>
+    <connection from="HZ_Exit9L" to="HZ_Route9" fromLane="0" toLane="0"/>
+    <connection from="HZ_Exit9R" to="HZ_Route9" fromLane="0" toLane="1"/>
+</connections>

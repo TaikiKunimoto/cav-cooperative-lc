@@ -23,7 +23,7 @@ TraCI/
 ├── status/  utils/  simulationStatistics/    v1/v2 共有インフラ
 config/
 ├── v1/                         ベースライン用 net/rou（high-way）
-└── v2/<env>/                   v2 評価環境ごと（diverge / merge / straight / weave / weave2）
+└── v2/<env>/                   v2 評価環境ごと（diverge / merge / straight / weave / weave2。実在の JCT: hakozaki / itabashi）
 ```
 
 ---
@@ -92,6 +92,17 @@ uv run python -m v2 1 3400 0.5 --env diverge --obstacle 1,1500,80 --nogui   # �
 
 障害物は `straight` 以外（merge/diverge/weave/weave2）にも付与でき、新しい組合せも作れます。
 評価パラメータ（車線数 N・要素間距離 d・負荷 ρ・必須LC比率 f・突発タイミング）を各環境に掛けて評価条件を構成します。
+
+### 実在の JCT（首都高）
+
+OpenStreetMap から作った道路網で、実在の分合流の形を走らせる環境です。左側通行（lane 0 = 進行方向の左端）、制限速度 60 km/h。
+
+| 環境 | 場所 | 区間 | コマンド例 |
+|---|---|---|---|
+| `hakozaki` | 箱崎 JCT（6号向島線 下り） | 2＋2 車線が並んで 4 車線（153.47 m）、左 1 車線・中 2 車線・右 1 車線に分岐 | `--env hakozaki` |
+| `itabashi` | 板橋 JCT〜熊野町 JCT（C2 内回り・5号池袋線 上り） | 2＋2 車線が合流して 4 車線（529.47 m）、左 2 車線・右 2 車線に分岐 | `--env itabashi` |
+
+道路網は OpenStreetMap の派生データで、ODbL 1.0 で提供します（Map data © OpenStreetMap contributors。出典と手直しの内容は各フォルダの `NOTICE.md`）。このリポジトリのコードのライセンスはこれらのファイルには及びません。
 
 ---
 
