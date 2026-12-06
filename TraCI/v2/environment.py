@@ -262,11 +262,11 @@ WEAVE = Environment(
 _JCT_CONSTANTS = {"HOLD_MARGIN": 56.0}
 
 # 箱崎 JCT（6号向島線 下り）: C1 内回りからのランプ（2 車線、40 km/h）が左、C1 外回りからの本線（2 車線）が右で並んで 4 車線の区間
-# HZ_Zone（153.47 m）になり、区間の終わりで lane0 → 9号（左の分岐）、lane1・2 → 6号、lane3 → 9号（右の分岐）に分かれる。
+# HZ_Zone（153.52 m）になり、区間の終わりで lane0 → 9号（左の分岐）、lane1・2 → 6号、lane3 → 9号（右の分岐）に分かれる。
 # 合流点の手前でランプが本線と並走する部分は別の edge なので、そこでは車線を移れない。
 # 行き先は来た側の 2 車線の中で決まる（首都高の案内）: ランプ側は lane0 = 9号・lane1 = 6号、本線側は lane2 = 6号・lane3 = 9号。
 # 必須LC は来た側の 2 車線の中の 1 回。入る車線ごとにグループを分け、もう行き先の車線にいる車は必須LC を持たない ---
-_HZ_LENGTH = 153.47
+_HZ_LENGTH = 153.52
 HAKOZAKI = Environment(
     name="hakozaki",
     sumocfg="../config/v2/hakozaki/hakozaki.sumocfg",
@@ -322,9 +322,9 @@ HAKOZAKI = Environment(
 )
 
 # 板橋 JCT〜熊野町 JCT（C2 内回り・5号池袋線 上り）: C2 内回り（2 車線）が左、5号上り（2 車線）が右で合流して 4 車線の区間
-# IK_Zone（529.47 m）になり、区間の終わりで lane0・1 → 5号上り（都心方面）、lane2・3 → C2 内回り（山手トンネル方面）に分かれる。
+# IK_Zone（529.50 m）になり、区間の終わりで lane0・1 → 5号上り（都心方面）、lane2・3 → C2 内回り（山手トンネル方面）に分かれる。
 # 行き先を変えない C2 と 5号の車が互いに 2 車線を横切る（交差の形）。必須LC の目標は行き先の 2 車線のうち近い方 ---
-_IK_LENGTH = 529.47
+_IK_LENGTH = 529.50
 ITABASHI = Environment(
     name="itabashi",
     sumocfg="../config/v2/itabashi/itabashi.sumocfg",
@@ -361,8 +361,8 @@ ITABASHI = Environment(
 # 区間は 3 本の edge の連なり: KH_ZoneA1（4 車線）→ KH_ZoneA2（5 車線。lane 4 が減速車線で、その終わりで小菅出口へ分かれる）
 # → KH_ZoneB（4 車線）。減速車線は上流からつながらず、lane 3 から移って入る（KH_ZoneA1 にいるあいだは移れない）。
 # 行き先を変えない 6号と C2 の車が互いに 2 車線を横切る（交差の形）。小菅出口へ行く車の締切は KH_ZoneA2 の終わり ---
-_KH_LENGTH = 579.33  # KH_ZoneA1 134.91 ＋ つなぎ目 8.0 ＋ KH_ZoneA2 104.74 ＋ つなぎ目 3.1 ＋ KH_ZoneB 328.58
-_KH_EXIT = 247.65  # KH_ZoneA2 の終わり（小菅出口の分岐）
+_KH_LENGTH = 579.35  # KH_ZoneA1 134.92 ＋ つなぎ目 8.0 ＋ KH_ZoneA2 104.74 ＋ つなぎ目 3.0 ＋ KH_ZoneB 328.69
+_KH_EXIT = 247.66  # KH_ZoneA2 の終わり（小菅出口の分岐）
 KOSUGE = Environment(
     name="kosuge",
     sumocfg="../config/v2/kosuge/kosuge.sumocfg",
