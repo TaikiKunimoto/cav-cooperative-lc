@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-12-06T17:45:26.428147+09:00 by Eclipse SUMO netconvert 1.27.0
+<netconvertConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/netconvertConfiguration.xsd">
+
+    <input>
+        <node-files value="kosuge.nod.xml"/>
+        <edge-files value="kosuge.edg.xml"/>
+        <connection-files value="kosuge.con.xml"/>
+    </input>
+
+    <output>
+        <output-file value="kosuge.net.xml"/>
+        <output.street-names value="true"/>
+    </output>
+
+    <projection>
+        <proj.utm value="true"/>
+    </projection>
+
+    <processing>
+        <lefthand value="true"/>
+    </processing>
+
+    <junctions>
+        <no-turnarounds value="true"/>
+        <junctions.corner-detail value="5"/>
+    </junctions>
+
+</netconvertConfiguration>
+-->
+
+<net version="1.20" junctionCornerDetail="5" lefthand="true" limitTurnSpeed="5.50" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/net_file.xsd">
+
+    <location netOffset="-393153.35,-3955882.27" convBoundary="0.00,-0.00,641.77,1454.50" origBoundary="139.818182,35.741218,139.825468,35.754287" projParameter="+proj=utm +zone=54 +ellps=WGS84 +datum=WGS84 +units=m +no_defs"/>
+
+    <edge id=":KH_nDecel_0" function="internal">
+        <lane id=":KH_nDecel_0_0" index="0" speed="16.67" length="8.00" width="3.50" shape="312.87,736.84 309.70,744.18"/>
+        <lane id=":KH_nDecel_0_1" index="1" speed="16.67" length="8.00" width="3.50" shape="316.09,738.22 312.91,745.57"/>
+        <lane id=":KH_nDecel_0_2" index="2" speed="16.67" length="8.00" width="3.50" shape="319.30,739.61 316.13,746.95"/>
+        <lane id=":KH_nDecel_0_3" index="3" speed="16.67" length="8.00" width="3.50" shape="322.51,741.00 319.34,748.34"/>
+    </edge>
+    <edge id=":KH_nExit_0" function="internal">
+        <lane id=":KH_nExit_0_0" index="0" speed="16.67" length="3.10" width="3.50" shape="267.47,840.43 266.41,843.35"/>
+        <lane id=":KH_nExit_0_1" index="1" speed="16.67" length="3.10" width="3.50" shape="270.76,841.64 269.70,844.55"/>
+        <lane id=":KH_nExit_0_2" index="2" speed="16.67" length="3.10" width="3.50" shape="274.05,842.84 272.98,845.75"/>
+        <lane id=":KH_nExit_0_3" index="3" speed="16.67" length="3.10" width="3.50" shape="277.33,844.04 276.27,846.95"/>
+    </edge>
+    <edge id=":KH_nExit_4" function="internal">
+        <lane id=":KH_nExit_4_0" index="0" speed="13.89" length="3.10" width="3.50" shape="280.62,845.24 279.55,848.15"/>
+    </edge>
+    <edge id=":KH_nMerge_0" function="internal">
+        <lane id=":KH_nMerge_0_0" index="0" speed="16.67" length="3.27" width="3.50" shape="373.99,612.74 372.72,615.73"/>
+        <lane id=":KH_nMerge_0_1" index="1" speed="16.67" length="3.27" width="3.50" shape="377.22,614.08 375.93,617.11"/>
+    </edge>
+    <edge id=":KH_nMerge_2" function="internal">
+        <lane id=":KH_nMerge_2_0" index="0" speed="16.67" length="3.17" width="3.50" shape="367.56,610.08 366.29,612.96"/>
+        <lane id=":KH_nMerge_2_1" index="1" speed="16.67" length="3.17" width="3.50" shape="370.80,611.42 369.50,614.34"/>
+    </edge>
+    <edge id=":KH_nSplit_0" function="internal">
+        <lane id=":KH_nSplit_0_0" index="0" speed="16.67" length="3.32" width="3.50" shape="240.92,1170.00 241.12,1173.34"/>
+        <lane id=":KH_nSplit_0_1" index="1" speed="16.67" length="3.32" width="3.50" shape="244.41,1169.81 244.61,1173.10"/>
+    </edge>
+    <edge id=":KH_nSplit_2" function="internal">
+        <lane id=":KH_nSplit_2_0" index="0" speed="16.67" length="3.21" width="3.50" shape="247.91,1169.62 248.04,1172.86"/>
+        <lane id=":KH_nSplit_2_1" index="1" speed="16.67" length="3.21" width="3.50" shape="251.40,1169.44 251.54,1172.62"/>
+    </edge>
+
+    <edge id="KH_C2In" from="KH_nC2Start" to="KH_nMerge" name="首都高速中央環状線 内回り" priority="-1" spreadType="center" shape="641.77,0.00 558.69,191.43 516.31,289.52 466.51,404.63 425.47,498.47 388.69,577.28 387.32,580.34 386.06,583.44 384.89,586.57 383.78,589.73 382.71,592.91 381.67,596.10 380.64,599.29 379.59,602.48 378.52,605.66 377.39,608.81 376.21,611.94 374.93,615.03">
+        <lane id="KH_C2In_0" index="0" speed="16.67" length="668.79" width="3.50" shape="640.16,-0.70 557.08,190.73 514.70,288.83 464.91,403.93 423.88,497.75 387.10,576.54 385.71,579.65 384.43,582.80 383.24,585.97 382.13,589.16 381.05,592.36 380.01,595.56 378.98,598.75 377.93,601.93 376.87,605.09 375.75,608.21 374.58,611.30 373.99,612.74"/>
+        <lane id="KH_C2In_1" index="1" speed="16.67" length="668.79" width="3.50" shape="643.38,0.70 560.30,192.13 517.92,290.21 468.11,405.33 427.06,499.19 390.28,578.02 388.93,581.03 387.69,584.08 386.54,587.17 385.43,590.30 384.37,593.46 383.33,596.64 382.30,599.83 381.25,603.03 380.17,606.23 379.03,609.41 377.84,612.58 377.22,614.08"/>
+        <param key="osm_from_to" value="559445920,3817924842"/>
+        <param key="osm_ways" value="44422827,44422826"/>
+    </edge>
+    <edge id="KH_C2Out" from="KH_nSplit" to="KH_nC2End" name="首都高速中央環状線 内回り（江北JCT方面）" priority="-1" spreadType="center" shape="242.74,1171.42 242.97,1174.76 243.30,1178.09 243.70,1181.41 244.16,1184.74 244.65,1188.06 245.16,1191.38 245.65,1194.70 246.12,1198.03 246.54,1201.36 246.89,1204.68 247.15,1208.02 247.30,1211.36 248.31,1249.13 248.31,1263.64 247.73,1277.42 246.58,1290.69 245.21,1300.69 243.54,1309.62 240.98,1318.53 238.15,1327.31 234.80,1336.26 231.49,1343.81 226.97,1352.22 221.53,1361.19 215.46,1369.29 209.08,1376.95 202.85,1383.79 195.88,1390.13 188.04,1396.41 180.15,1401.96 171.56,1407.24 162.23,1412.13 152.89,1416.21 142.34,1420.26 133.39,1423.01 123.38,1425.66 112.09,1428.03 94.46,1430.18 76.45,1431.42 58.38,1431.61 0.00,1430.59">
+        <lane id="KH_C2Out_0" index="0" speed="16.67" length="437.43" width="3.50" shape="241.12,1173.34 241.23,1174.91 241.56,1178.28 241.96,1181.63 242.43,1184.99 242.92,1188.32 243.43,1191.64 243.92,1194.95 244.39,1198.26 244.80,1201.56 245.15,1204.84 245.40,1208.13 245.55,1211.42 246.56,1249.15 246.56,1263.60 245.98,1277.31 244.84,1290.50 243.48,1300.41 241.84,1309.22 239.31,1318.02 236.50,1326.73 233.18,1335.60 229.92,1343.04 225.45,1351.35 220.08,1360.21 214.09,1368.20 207.76,1375.80 201.61,1382.55 194.74,1388.80 186.99,1395.01 179.19,1400.50 170.69,1405.72 161.47,1410.55 152.23,1414.59 141.77,1418.60 132.91,1421.33 122.98,1423.96 111.80,1426.30 94.29,1428.44 76.38,1429.67 58.39,1429.86 0.03,1428.84"/>
+        <lane id="KH_C2Out_1" index="1" speed="16.67" length="437.43" width="3.50" shape="244.61,1173.10 244.71,1174.61 245.04,1177.90 245.44,1181.19 245.89,1184.49 246.38,1187.80 246.89,1191.12 247.38,1194.45 247.85,1197.80 248.28,1201.16 248.63,1204.52 248.90,1207.91 249.05,1211.30 250.06,1249.11 250.06,1263.68 249.48,1277.53 248.32,1290.88 246.94,1300.97 245.24,1310.02 242.65,1319.04 239.80,1327.89 236.42,1336.92 233.06,1344.58 228.49,1353.09 222.98,1362.17 216.83,1370.38 210.40,1378.10 204.09,1385.03 197.02,1391.46 189.09,1397.81 181.11,1403.42 172.43,1408.76 162.99,1413.71 153.55,1417.83 142.91,1421.92 133.87,1424.69 123.78,1427.36 112.38,1429.76 94.63,1431.92 76.52,1433.17 58.37,1433.36 -0.03,1432.34"/>
+        <param key="osm_from_to" value="309692515,309692532"/>
+        <param key="osm_ways" value="28194807"/>
+    </edge>
+    <edge id="KH_ExitKosuge" from="KH_nExit" to="KH_nExitEnd" name="小菅出口" priority="-1" spreadType="center" shape="280.11,846.67 278.97,849.68 277.85,852.46 276.74,855.08 275.65,857.56 274.57,859.96 273.52,862.31 272.47,864.66 271.44,867.07 270.42,869.58 269.41,872.23 268.42,875.06 267.45,878.14 266.83,880.18 259.87,907.36 254.83,933.78 251.12,958.71 249.05,985.02 249.27,1011.29 252.73,1052.56 259.23,1096.77">
+        <lane id="KH_ExitKosuge_0" index="0" speed="11.11" length="253.41" width="3.50" shape="279.55,848.15 278.97,849.68 277.85,852.46 276.74,855.08 275.65,857.56 274.57,859.96 273.52,862.31 272.47,864.66 271.44,867.07 270.42,869.58 269.41,872.23 268.42,875.06 267.45,878.14 266.83,880.18 259.87,907.36 254.83,933.78 251.12,958.71 249.05,985.02 249.27,1011.29 252.73,1052.56 259.23,1096.77"/>
+        <param key="osm_from_to" value="v_exit,2195382272"/>
+        <param key="osm_ways" value="60867241,60930418,60870188"/>
+    </edge>
+    <edge id="KH_Rt6In" from="KH_nRt6Start" to="KH_nMerge" name="首都高速6号向島線（堀切JCTからC2内回りへ）" priority="-1" spreadType="center" shape="198.27,225.55 326.38,283.72 347.23,294.33 359.33,301.45 369.63,308.47 382.66,319.09 391.40,327.30 400.33,337.16 407.87,346.40 413.67,355.23 418.67,363.57 421.95,370.65 424.88,377.82 427.70,385.60 429.86,392.60 431.97,402.75 433.11,411.71 433.50,421.81 433.23,432.83 432.53,443.67 430.80,456.96 427.97,470.18 424.54,481.78 419.30,496.29 386.79,576.46 385.47,579.53 384.06,582.56 382.55,585.55 380.99,588.51 379.38,591.46 377.75,594.40 376.10,597.32 374.47,600.26 372.88,603.22 371.34,606.19 369.88,609.20 368.50,612.25">
+        <lane id="KH_Rt6In_0" index="0" speed="16.67" length="526.98" width="3.50" shape="197.55,227.14 325.62,285.30 346.39,295.87 358.39,302.93 368.58,309.87 381.51,320.41 390.15,328.53 399.00,338.30 406.46,347.44 412.19,356.16 417.12,364.39 420.35,371.35 423.25,378.45 426.04,386.16 428.16,393.04 430.24,403.04 431.36,411.85 431.75,421.82 431.48,432.75 430.79,443.50 429.07,456.66 426.27,469.75 422.88,481.23 417.67,495.66 385.17,575.80 383.87,578.82 382.49,581.80 380.99,584.75 379.45,587.68 377.85,590.62 376.22,593.55 374.57,596.47 372.93,599.42 371.33,602.40 369.78,605.41 368.30,608.46 367.56,610.08"/>
+        <lane id="KH_Rt6In_1" index="1" speed="16.67" length="526.98" width="3.50" shape="198.99,223.96 327.14,282.14 348.07,292.79 360.27,299.97 370.68,307.07 383.81,317.77 392.65,326.07 401.66,336.02 409.28,345.36 415.15,354.30 420.22,362.75 423.55,369.95 426.51,377.19 429.36,385.04 431.56,392.16 433.70,402.46 434.86,411.57 435.25,421.80 434.98,432.91 434.27,443.84 432.53,457.26 429.67,470.61 426.20,482.33 420.93,496.92 388.41,577.12 387.07,580.24 385.63,583.32 384.11,586.35 382.53,589.34 380.91,592.30 379.28,595.25 377.63,598.17 376.01,601.10 374.43,604.04 372.90,606.97 371.46,609.94 370.80,611.42"/>
+        <param key="osm_from_to" value="564683280,3817924842"/>
+        <param key="osm_ways" value="316265424"/>
+    </edge>
+    <edge id="KH_Rt6Out" from="KH_nSplit" to="KH_nRt6End" name="首都高速6号三郷線 下り" priority="-1" spreadType="center" shape="249.74,1171.05 249.84,1174.38 249.83,1177.74 249.70,1181.10 249.51,1184.46 249.27,1187.81 248.99,1191.18 248.73,1194.54 248.48,1197.91 248.27,1201.27 248.15,1204.62 248.12,1207.97 248.21,1211.32 250.59,1259.53 252.02,1342.31 250.08,1405.07 246.76,1454.50">
+        <lane id="KH_Rt6Out_0" index="0" speed="16.67" length="282.03" width="3.50" shape="248.04,1172.86 248.09,1174.40 248.08,1177.70 247.95,1181.02 247.76,1184.35 247.53,1187.67 247.25,1191.04 246.99,1194.41 246.73,1197.79 246.52,1201.18 246.40,1204.58 246.37,1207.99 246.46,1211.39 248.84,1259.59 250.27,1342.30 248.33,1404.98 245.01,1454.38"/>
+        <lane id="KH_Rt6Out_1" index="1" speed="16.67" length="282.03" width="3.50" shape="251.54,1172.62 251.59,1174.36 251.58,1177.78 251.45,1181.18 251.26,1184.57 251.01,1187.95 250.73,1191.32 250.47,1194.67 250.23,1198.03 250.02,1201.36 249.90,1204.66 249.87,1207.95 249.96,1211.25 252.34,1259.47 253.77,1342.32 251.83,1405.16 248.51,1454.62"/>
+        <param key="osm_from_to" value="309692515,484166482"/>
+        <param key="osm_ways" value="43992332"/>
+    </edge>
+    <edge id="KH_ZoneA1" from="KH_nMerge" to="KH_nDecel" name="首都高速中央環状線 内回り（4車線区間・小菅出口の減速車線の手前）" priority="-1" spreadType="center">
+        <lane id="KH_ZoneA1_0" index="0" speed="16.67" length="134.91" width="3.50" shape="366.29,612.96 312.87,736.84"/>
+        <lane id="KH_ZoneA1_1" index="1" speed="16.67" length="134.91" width="3.50" shape="369.50,614.34 316.09,738.22"/>
+        <lane id="KH_ZoneA1_2" index="2" speed="16.67" length="134.91" width="3.50" shape="372.72,615.73 319.30,739.61"/>
+        <lane id="KH_ZoneA1_3" index="3" speed="16.67" length="134.91" width="3.50" shape="375.93,617.11 322.51,741.00"/>
+        <param key="osm_from_to" value="3817924842,v_decel"/>
+        <param key="osm_ways" value="44130134"/>
+    </edge>
+    <edge id="KH_ZoneA2" from="KH_nDecel" to="KH_nExit" name="首都高速中央環状線 内回り（小菅出口の減速車線がある区間）" priority="-1" spreadType="center" shape="317.71,743.28 314.04,751.80 290.39,803.29 277.35,833.81 273.53,844.25">
+        <lane id="KH_ZoneA2_0" index="0" speed="16.67" length="104.74" width="3.50" shape="309.70,744.18 307.64,748.95 283.99,800.45 270.84,831.23 267.47,840.43"/>
+        <lane id="KH_ZoneA2_1" index="1" speed="16.67" length="104.74" width="3.50" shape="312.91,745.57 310.84,750.38 287.19,801.87 274.10,832.52 270.76,841.64"/>
+        <lane id="KH_ZoneA2_2" index="2" speed="16.67" length="104.74" width="3.50" shape="316.13,746.95 314.04,751.80 290.39,803.29 277.35,833.81 274.05,842.84"/>
+        <lane id="KH_ZoneA2_3" index="3" speed="16.67" length="104.74" width="3.50" shape="319.34,748.34 317.24,753.22 293.59,804.71 280.60,835.10 277.33,844.04"/>
+        <lane id="KH_ZoneA2_4" index="4" speed="16.67" length="104.74" width="3.50" shape="322.56,749.72 320.44,754.65 296.79,806.13 283.86,836.39 280.62,845.24"/>
+        <param key="osm_from_to" value="v_decel,v_exit"/>
+        <param key="osm_ways" value="44130134"/>
+    </edge>
+    <edge id="KH_ZoneB" from="KH_nExit" to="KH_nSplit" name="首都高速中央環状線 内回り（4車線区間・小菅出口から）" priority="-1" spreadType="center" shape="271.89,843.64 264.80,863.04 255.01,896.76 250.46,914.75 245.74,939.77 243.15,956.76 241.29,976.80 240.20,999.31 240.04,1030.40 241.77,1087.41 246.24,1171.23">
+        <lane id="KH_ZoneB_0" index="0" speed="16.67" length="328.58" width="3.50" shape="266.41,843.35 259.81,861.41 249.94,895.38 245.33,913.62 240.56,938.89 237.94,956.12 236.05,976.43 234.95,999.17 234.79,1030.47 236.52,1087.63 240.92,1170.00"/>
+        <lane id="KH_ZoneB_1" index="1" speed="16.67" length="328.58" width="3.50" shape="269.70,844.55 263.14,862.50 253.32,896.30 248.75,914.37 244.01,939.48 241.41,956.55 239.54,976.68 238.45,999.26 238.29,1030.42 240.02,1087.48 244.41,1169.81"/>
+        <lane id="KH_ZoneB_2" index="2" speed="16.67" length="328.58" width="3.50" shape="272.98,845.75 266.46,863.58 256.70,897.22 252.17,915.13 247.47,940.06 244.89,956.97 243.04,976.92 241.95,999.36 241.79,1030.38 243.52,1087.34 247.91,1169.62"/>
+        <lane id="KH_ZoneB_3" index="3" speed="16.67" length="328.58" width="3.50" shape="276.27,846.95 269.79,864.67 260.08,898.14 255.59,915.88 250.92,940.65 248.36,957.40 246.53,977.17 245.45,999.45 245.29,1030.33 247.02,1087.19 251.40,1169.44"/>
+        <param key="osm_from_to" value="v_exit,309692515"/>
+        <param key="osm_ways" value="44130134"/>
+    </edge>
+
+    <junction id="KH_nC2End" type="dead_end" x="0.00" y="1430.59" incLanes="KH_C2Out_0 KH_C2Out_1" intLanes="" shape="0.06,1427.09 -0.06,1434.09">
+        <param key="osm_node" value="309692532"/>
+    </junction>
+    <junction id="KH_nC2Start" type="dead_end" x="641.77" y="-0.00" incLanes="" intLanes="" shape="644.98,1.39 638.56,-1.39">
+        <param key="osm_node" value="559445920"/>
+    </junction>
+    <junction id="KH_nDecel" type="priority" x="316.11" y="742.59" incLanes="KH_ZoneA1_0 KH_ZoneA1_1 KH_ZoneA1_2 KH_ZoneA1_3" intLanes=":KH_nDecel_0_0 :KH_nDecel_0_1 :KH_nDecel_0_2 :KH_nDecel_0_3" shape="311.27,736.15 324.12,741.69 323.75,744.84 324.54,747.26 324.64,748.66 324.16,750.41 308.09,743.49">
+        <request index="0" response="0000" foes="0000" cont="0"/>
+        <request index="1" response="0000" foes="0000" cont="0"/>
+        <request index="2" response="0000" foes="0000" cont="0"/>
+        <request index="3" response="0000" foes="0000" cont="0"/>
+        <param key="position" value="on OSM way(s) 44130134, 140.0 m from OSM node 3817924842"/>
+    </junction>
+    <junction id="KH_nExit" type="priority" x="271.89" y="843.64" incLanes="KH_ZoneA2_0 KH_ZoneA2_1 KH_ZoneA2_2 KH_ZoneA2_3 KH_ZoneA2_4" intLanes=":KH_nExit_0_0 :KH_nExit_0_1 :KH_nExit_0_2 :KH_nExit_0_3 :KH_nExit_4_0" shape="265.83,839.83 282.26,845.84 281.19,848.75 264.76,842.75">
+        <request index="0" response="00000" foes="00000" cont="0"/>
+        <request index="1" response="00000" foes="00000" cont="0"/>
+        <request index="2" response="00000" foes="00000" cont="0"/>
+        <request index="3" response="00000" foes="00000" cont="0"/>
+        <request index="4" response="00000" foes="00000" cont="0"/>
+        <param key="position" value="on OSM way(s) 44130134, 250.0 m from OSM node 3817924842"/>
+    </junction>
+    <junction id="KH_nExitEnd" type="dead_end" x="259.23" y="1096.77" incLanes="KH_ExitKosuge_0" intLanes="" shape="257.50,1097.02 260.96,1096.52">
+        <param key="osm_node" value="2195382272"/>
+    </junction>
+    <junction id="KH_nMerge" type="priority" x="371.71" y="613.64" incLanes="KH_C2In_0 KH_C2In_1 KH_Rt6In_0 KH_Rt6In_1" intLanes=":KH_nMerge_0_0 :KH_nMerge_0_1 :KH_nMerge_2_0 :KH_nMerge_2_1" shape="365.94,609.41 378.84,614.75 377.54,617.81 364.68,612.26">
+        <request index="0" response="0000" foes="0000" cont="0"/>
+        <request index="1" response="0000" foes="0000" cont="0"/>
+        <request index="2" response="0000" foes="0000" cont="0"/>
+        <request index="3" response="0000" foes="0000" cont="0"/>
+        <param key="osm_node" value="3817924842"/>
+    </junction>
+    <junction id="KH_nRt6End" type="dead_end" x="246.76" y="1454.50" incLanes="KH_Rt6Out_0 KH_Rt6Out_1" intLanes="" shape="243.27,1454.27 250.25,1454.73">
+        <param key="osm_node" value="484166482"/>
+    </junction>
+    <junction id="KH_nRt6Start" type="dead_end" x="198.27" y="225.55" incLanes="" intLanes="" shape="199.72,222.36 196.82,228.74">
+        <param key="osm_node" value="564683280"/>
+    </junction>
+    <junction id="KH_nSplit" type="priority" x="246.24" y="1171.23" incLanes="KH_ZoneB_0 KH_ZoneB_1 KH_ZoneB_2 KH_ZoneB_3" intLanes=":KH_nSplit_0_0 :KH_nSplit_0_1 :KH_nSplit_2_0 :KH_nSplit_2_1" shape="253.29,1172.50 239.37,1173.46 239.17,1170.09 253.15,1169.34">
+        <request index="0" response="0000" foes="0000" cont="0"/>
+        <request index="1" response="0000" foes="0000" cont="0"/>
+        <request index="2" response="0000" foes="0000" cont="0"/>
+        <request index="3" response="0000" foes="0000" cont="0"/>
+        <param key="osm_node" value="309692515"/>
+    </junction>
+
+    <connection from="KH_C2In" to="KH_ZoneA1" fromLane="0" toLane="2" via=":KH_nMerge_0_0" dir="s" state="M"/>
+    <connection from="KH_C2In" to="KH_ZoneA1" fromLane="1" toLane="3" via=":KH_nMerge_0_1" dir="s" state="M"/>
+    <connection from="KH_Rt6In" to="KH_ZoneA1" fromLane="0" toLane="0" via=":KH_nMerge_2_0" dir="s" state="M"/>
+    <connection from="KH_Rt6In" to="KH_ZoneA1" fromLane="1" toLane="1" via=":KH_nMerge_2_1" dir="s" state="M"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="0" toLane="0" via=":KH_nDecel_0_0" dir="s" state="M"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="1" toLane="1" via=":KH_nDecel_0_1" dir="s" state="M"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="2" toLane="2" via=":KH_nDecel_0_2" dir="s" state="M"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="3" toLane="3" via=":KH_nDecel_0_3" dir="s" state="M"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="0" toLane="0" via=":KH_nExit_0_0" dir="s" state="M"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="1" toLane="1" via=":KH_nExit_0_1" dir="s" state="M"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="2" toLane="2" via=":KH_nExit_0_2" dir="s" state="M"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="3" toLane="3" via=":KH_nExit_0_3" dir="s" state="M"/>
+    <connection from="KH_ZoneA2" to="KH_ExitKosuge" fromLane="4" toLane="0" via=":KH_nExit_4_0" dir="s" state="M"/>
+    <connection from="KH_ZoneB" to="KH_C2Out" fromLane="0" toLane="0" via=":KH_nSplit_0_0" dir="s" state="M"/>
+    <connection from="KH_ZoneB" to="KH_C2Out" fromLane="1" toLane="1" via=":KH_nSplit_0_1" dir="s" state="M"/>
+    <connection from="KH_ZoneB" to="KH_Rt6Out" fromLane="2" toLane="0" via=":KH_nSplit_2_0" dir="s" state="M"/>
+    <connection from="KH_ZoneB" to="KH_Rt6Out" fromLane="3" toLane="1" via=":KH_nSplit_2_1" dir="s" state="M"/>
+
+    <connection from=":KH_nDecel_0" to="KH_ZoneA2" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":KH_nDecel_0" to="KH_ZoneA2" fromLane="1" toLane="1" dir="s" state="M"/>
+    <connection from=":KH_nDecel_0" to="KH_ZoneA2" fromLane="2" toLane="2" dir="s" state="M"/>
+    <connection from=":KH_nDecel_0" to="KH_ZoneA2" fromLane="3" toLane="3" dir="s" state="M"/>
+    <connection from=":KH_nExit_0" to="KH_ZoneB" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":KH_nExit_0" to="KH_ZoneB" fromLane="1" toLane="1" dir="s" state="M"/>
+    <connection from=":KH_nExit_0" to="KH_ZoneB" fromLane="2" toLane="2" dir="s" state="M"/>
+    <connection from=":KH_nExit_0" to="KH_ZoneB" fromLane="3" toLane="3" dir="s" state="M"/>
+    <connection from=":KH_nExit_4" to="KH_ExitKosuge" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":KH_nMerge_0" to="KH_ZoneA1" fromLane="0" toLane="2" dir="s" state="M"/>
+    <connection from=":KH_nMerge_0" to="KH_ZoneA1" fromLane="1" toLane="3" dir="s" state="M"/>
+    <connection from=":KH_nMerge_2" to="KH_ZoneA1" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":KH_nMerge_2" to="KH_ZoneA1" fromLane="1" toLane="1" dir="s" state="M"/>
+    <connection from=":KH_nSplit_0" to="KH_C2Out" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":KH_nSplit_0" to="KH_C2Out" fromLane="1" toLane="1" dir="s" state="M"/>
+    <connection from=":KH_nSplit_2" to="KH_Rt6Out" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":KH_nSplit_2" to="KH_Rt6Out" fromLane="1" toLane="1" dir="s" state="M"/>
+
+</net>

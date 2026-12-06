@@ -23,7 +23,7 @@ TraCI/
 ├── status/  utils/  simulationStatistics/    v1/v2 共有インフラ
 config/
 ├── v1/                         ベースライン用 net/rou（high-way）
-└── v2/<env>/                   v2 評価環境ごと（diverge / merge / straight / weave / weave2。実在の JCT: hakozaki / itabashi）
+└── v2/<env>/                   v2 評価環境ごと（diverge / merge / straight / weave / weave2。実在の JCT: hakozaki / itabashi / kosuge）
 ```
 
 ---
@@ -101,6 +101,7 @@ OpenStreetMap から作った道路網で、実在の分合流の形を走らせ
 |---|---|---|---|
 | `hakozaki` | 箱崎 JCT（6号向島線 下り） | 2＋2 車線が並んで 4 車線（153.47 m）、左 1 車線・中 2 車線・右 1 車線に分岐 | `--env hakozaki` |
 | `itabashi` | 板橋 JCT〜熊野町 JCT（C2 内回り・5号池袋線 上り） | 2＋2 車線が合流して 4 車線（529.47 m）、左 2 車線・右 2 車線に分岐 | `--env itabashi` |
+| `kosuge` | 堀切 JCT〜小菅 JCT（C2 内回り、小菅出口を含む） | 2＋2 車線が合流して 4 車線、右に減速車線が加わって小菅出口へ分かれ、その先で左 2 車線・右 2 車線に分岐（3 本の edge の連なり、579.33 m） | `--env kosuge` |
 
 道路網は OpenStreetMap の派生データで、ODbL 1.0 で提供します（Map data © OpenStreetMap contributors。出典と手直しの内容は各フォルダの `NOTICE.md`）。このリポジトリのコードのライセンスはこれらのファイルには及びません。
 

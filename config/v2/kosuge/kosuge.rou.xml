@@ -1,0 +1,10 @@
+<!-- 堀切 JCT〜小菅 JCT（首都高 C2 内回り，小菅出口を含む）。経路は区間の外の車線変更なしで通れる組だけを環境（TraCI/v2/environment.py）で使う -->
+<routes>
+    <vType id="CAV" accel="2.6" decel="5.0" minGap="2.8" maxSpeed="27" length="5" speedFactor="1.0" speedDev="0.0"/>
+    <route id="KH_C2_to_C2" edges="KH_C2In KH_ZoneA1 KH_ZoneA2 KH_ZoneB KH_C2Out"/>
+    <route id="KH_C2_to_Exit" edges="KH_C2In KH_ZoneA1 KH_ZoneA2 KH_ExitKosuge"/>
+    <route id="KH_C2_to_Rt6" edges="KH_C2In KH_ZoneA1 KH_ZoneA2 KH_ZoneB KH_Rt6Out"/>
+    <route id="KH_Rt6_to_C2" edges="KH_Rt6In KH_ZoneA1 KH_ZoneA2 KH_ZoneB KH_C2Out"/>
+    <route id="KH_Rt6_to_Exit" edges="KH_Rt6In KH_ZoneA1 KH_ZoneA2 KH_ExitKosuge"/>
+    <route id="KH_Rt6_to_Rt6" edges="KH_Rt6In KH_ZoneA1 KH_ZoneA2 KH_ZoneB KH_Rt6Out"/>
+</routes>

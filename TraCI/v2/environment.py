@@ -356,6 +356,62 @@ ITABASHI = Environment(
     ),
 )
 
+# 堀切 JCT〜小菅 JCT（C2 内回り、小菅出口を含む）: 6号向島線（2 車線）が左、C2 内回り（2 車線）が右で合流して 4 車線になり、
+# その先で右に小菅出口の減速車線が加わり、小菅 JCT で lane0・1 → C2 内回り（江北 JCT 方面）、lane2・3 → 6号三郷線に分かれる。
+# 区間は 3 本の edge の連なり: KH_ZoneA1（4 車線）→ KH_ZoneA2（5 車線。lane 4 が減速車線で、その終わりで小菅出口へ分かれる）
+# → KH_ZoneB（4 車線）。減速車線は上流からつながらず、lane 3 から移って入る（KH_ZoneA1 にいるあいだは移れない）。
+# 行き先を変えない 6号と C2 の車が互いに 2 車線を横切る（交差の形）。小菅出口へ行く車の締切は KH_ZoneA2 の終わり ---
+_KH_LENGTH = 579.33  # KH_ZoneA1 134.91 ＋ つなぎ目 8.0 ＋ KH_ZoneA2 104.74 ＋ つなぎ目 3.1 ＋ KH_ZoneB 328.58
+_KH_EXIT = 247.65  # KH_ZoneA2 の終わり（小菅出口の分岐）
+KOSUGE = Environment(
+    name="kosuge",
+    sumocfg="../config/v2/kosuge/kosuge.sumocfg",
+    mainlane_edge="KH_Zone",
+    mainlane_length=_KH_LENGTH,
+    zone_edges=(ZoneEdge(edge="KH_ZoneA1"), ZoneEdge(edge="KH_ZoneA2"), ZoneEdge(edge="KH_ZoneB")),
+    through_lanes=(0, 1, 2, 3),  # 分岐の両側とも本線
+    request_at_entry=True,
+    constants=_JCT_CONSTANTS,
+    groups=(
+        Group(name="rt6_to_c2", route="KH_Rt6_to_C2", weight=1.0, depart_edge="KH_Rt6In"),
+        Group(name="c2_to_rt6", route="KH_C2_to_Rt6", weight=1.0, depart_edge="KH_C2In"),
+        # 6号 → 6号三郷線（lane0・1 → lane2 へ 1〜2 回）、C2 → C2（lane2・3 → lane1 へ 1〜2 回）
+        Group(
+            name="rt6_to_rt6",
+            route="KH_Rt6_to_Rt6",
+            weight=1.0,
+            target_lane=2,
+            deadline_pos=_KH_LENGTH,
+            depart_edge="KH_Rt6In",
+        ),
+        Group(
+            name="c2_to_c2",
+            route="KH_C2_to_C2",
+            weight=1.0,
+            target_lane=1,
+            deadline_pos=_KH_LENGTH,
+            depart_edge="KH_C2In",
+        ),
+        # 小菅出口（減速車線 lane4 へ。6号からは 3〜4 回、C2 からは 1〜2 回）
+        Group(
+            name="rt6_to_exit",
+            route="KH_Rt6_to_Exit",
+            weight=1.0,
+            target_lane=4,
+            deadline_pos=_KH_EXIT,
+            depart_edge="KH_Rt6In",
+        ),
+        Group(
+            name="c2_to_exit",
+            route="KH_C2_to_Exit",
+            weight=1.0,
+            target_lane=4,
+            deadline_pos=_KH_EXIT,
+            depart_edge="KH_C2In",
+        ),
+    ),
+)
+
 # --- 検査用（評価には使わない）: weave2 の WeaveZone を 300 m の位置で WeaveZoneA・WeaveZoneB の 2 本に切った道路網
 # （tests/zone/weave2_split）。区間の連なり（v2/zone.py）で edge をまたぐ処理が、weave2 とほぼ同じ結果になることを確かめる。
 # 区間の長さと締切は、つなぎ目の内部レーン（0.1 m）の分だけ weave2 より長い ---
@@ -374,5 +430,5 @@ WEAVE2_SPLIT = WEAVE2.model_copy(
 )
 
 ENVIRONMENTS: dict[str, Environment] = {
-    e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE, HAKOZAKI, ITABASHI, WEAVE2_SPLIT)
+    e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE, HAKOZAKI, ITABASHI, KOSUGE, WEAVE2_SPLIT)
 }
