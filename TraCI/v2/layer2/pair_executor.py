@@ -624,13 +624,31 @@ class Layer2:
         減速した要求車と後続の速度差が開いて後続側の必要車間が広がる（かえって入れなくなる）副作用があった。
         上限なので、整列・挿入はそのまま続く。候補として出すので前車が近ければ追従の最大減速が勝つ。
         2 回以上移る車が中間の締切を越えてしまったときは、そこで止まる（上限 0）。
+
+        ただし、目標車線の前側は空いていて後ろ側だけが足りず、その後続がすべて止まっている（YIELD_MIN_SPEED 未満）
+        ときは、中間の締切を越えた量が 1 台分（車長 ＋ minGap ＋ 2·LC_SAFETY_MARGIN）に収まる間だけ、上限を
+        YIELD_MIN_SPEED にして前へ出られるようにする。止まった後続は下がれないので、自分も止まったままだと隙間が
+        空かず、2 台とも動けなくなる（逆向きに移る 2 台が並んで止まったとき）。止まった車は前へ進まないと横へ移れない
+        ので、前へ出てから入るのは現実の車にできる操作。
         """
         remaining = (
             Layer2._hold_pos(req) - req.current_pos
         )  # 保持の位置までの残距離（要求は road==mainlane の同一フレームで生成）
         if remaining <= 0:
-            if req.remaining_k >= 2 and STAGE_HOLD > 0:
-                requester.propose("hold", 0.0, abs(MAX_DECEL))  # 中間の締切を越えた多段の車
+            if req.remaining_k >= 2 and STAGE_HOLD > 0:  # 中間の締切を越えた多段の車
+                v_cap = 0.0
+                if -remaining < VEH_LENGTH + MIN_GAP + 2 * LC_SAFETY_MARGIN:
+                    going_right = Safety.next_lane(req) < req.current_lane
+                    check = Layer2._insertion_check_live(requester.id, requester.speed, going_right)
+                    rears = get_veh_neighbors(requester.id, 1 if going_right else 0)
+                    if (
+                        check.front_ok
+                        and not check.rear_ok
+                        and rears
+                        and all(get_veh_speed(nid) < YIELD_MIN_SPEED for nid, _ in rears)
+                    ):
+                        v_cap = YIELD_MIN_SPEED  # 止まった後続との隙間を、前へ出て空ける
+                requester.propose("hold", v_cap, abs(MAX_DECEL))
             return  # 既に D を越えていれば SUMO トポロジーに任せる
         v_hold = math.sqrt(2 * HOLD_DECEL * remaining)
         requester.propose("hold", v_hold, abs(MAX_DECEL))
