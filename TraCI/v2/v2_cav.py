@@ -18,6 +18,7 @@ from utils.traci_wrapper import (
     get_lane_max_speed,
     get_sim_time,
     get_veh_acceleration,
+    get_veh_best_lane_offsets,
     get_veh_departure,
     get_veh_lane_id,
     get_veh_lane_index,
@@ -314,6 +315,24 @@ class V2CAV(BaseModel):
         if op.hold_time is None:
             op.hold_time, op.hold_pos = self.sim_time, self.lane_pos
         op.hold_steps += 1
+
+    def route_lane_offsets_on(self, edge: str) -> dict[int, int]:
+        """車線ごとの「ルートを続けるのに要る車線変更の数」（getBestLanes）。同じ edge にいるあいだは最初に取った値を使う。"""
+        if self.route_lane_offsets_edge != edge:
+            self.route_lane_offsets = get_veh_best_lane_offsets(self.id)
+            self.route_lane_offsets_edge = edge
+        return self.route_lane_offsets
+
+    def off_route_without_operation(self, edge: str) -> bool:
+        """本線 edge で、待っている操作を持たずに、ルートへ続かない車線（加速車線・出口へ抜ける補助車線など）にいるか。
+
+        現実性の検査（``StrandedVehicles``）が数えるだけで、挙動は変えない。障害物（停止車両）は数えない。
+        """
+        if self.is_obstacle or self.road != edge or self.lane is None:
+            return False
+        if self.active_operation() is not None:
+            return False  # 待っている操作がある（その操作が車線を決める）
+        return self.route_lane_offsets_on(edge).get(self.lane, 0) > 0
 
     def active_operation(self) -> LCOperation | None:
         """未完了（is_done が False）の操作のうち、最も deadline が近いものを返す（なければ None）。"""

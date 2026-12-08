@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<!-- generated on 2026-10-19T21:29:19.698052+09:00 by Eclipse SUMO netconvert 1.27.0
+<!-- generated on 2026-12-08T19:14:18.738905+09:00 by Eclipse SUMO netconvert 1.27.0
 <netconvertConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/netconvertConfiguration.xsd">
 
     <input>
         <node-files value="straight.nod.xml"/>
         <edge-files value="straight.edg.xml"/>
+        <connection-files value="straight.con.xml"/>
     </input>
 
     <output>
@@ -21,15 +22,39 @@
 
 <net version="1.20" junctionCornerDetail="5" limitTurnSpeed="5.50" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/net_file.xsd">
 
-    <location netOffset="0.00,0.00" convBoundary="0.00,0.00,1000.00,0.00" origBoundary="0.00,0.00,1000.00,0.00" projParameter="!"/>
+    <location netOffset="500.00,0.00" convBoundary="0.00,0.00,1200.00,0.00" origBoundary="-500.00,0.00,700.00,0.00" projParameter="!"/>
 
-    <edge id="Road" from="Start" to="End" priority="10" length="1000.00">
-        <lane id="Road_0" index="0" speed="27.78" length="1000.00" width="3.50" shape="0.00,-8.75 1000.00,-8.75"/>
-        <lane id="Road_1" index="1" speed="27.78" length="1000.00" width="3.50" shape="0.00,-5.25 1000.00,-5.25"/>
-        <lane id="Road_2" index="2" speed="27.78" length="1000.00" width="3.50" shape="0.00,-1.75 1000.00,-1.75"/>
+    <edge id=":ZoneStart_0" function="internal">
+        <lane id=":ZoneStart_0_0" index="0" speed="27.78" length="0.10" width="3.50" shape="500.00,-8.75 500.00,-8.75"/>
+        <lane id=":ZoneStart_0_1" index="1" speed="27.78" length="0.10" width="3.50" shape="500.00,-5.25 500.00,-5.25"/>
+        <lane id=":ZoneStart_0_2" index="2" speed="27.78" length="0.10" width="3.50" shape="500.00,-1.75 500.00,-1.75"/>
     </edge>
 
-    <junction id="End" type="dead_end" x="1000.00" y="0.00" incLanes="Road_0 Road_1 Road_2" intLanes="" shape="1000.00,-10.50 1000.00,0.00"/>
-    <junction id="Start" type="dead_end" x="0.00" y="0.00" incLanes="" intLanes="" shape="0.00,0.00 0.00,-10.50"/>
+    <edge id="MainApproach" from="Start" to="ZoneStart" priority="10" length="500.00">
+        <lane id="MainApproach_0" index="0" speed="27.78" length="500.00" width="3.50" shape="-0.00,-8.75 500.00,-8.75"/>
+        <lane id="MainApproach_1" index="1" speed="27.78" length="500.00" width="3.50" shape="-0.00,-5.25 500.00,-5.25"/>
+        <lane id="MainApproach_2" index="2" speed="27.78" length="500.00" width="3.50" shape="-0.00,-1.75 500.00,-1.75"/>
+    </edge>
+    <edge id="Road" from="ZoneStart" to="End" priority="10" length="700.00">
+        <lane id="Road_0" index="0" speed="27.78" length="700.00" width="3.50" shape="500.00,-8.75 1200.00,-8.75"/>
+        <lane id="Road_1" index="1" speed="27.78" length="700.00" width="3.50" shape="500.00,-5.25 1200.00,-5.25"/>
+        <lane id="Road_2" index="2" speed="27.78" length="700.00" width="3.50" shape="500.00,-1.75 1200.00,-1.75"/>
+    </edge>
+
+    <junction id="End" type="dead_end" x="1200.00" y="0.00" incLanes="Road_0 Road_1 Road_2" intLanes="" shape="1200.00,-10.50 1200.00,0.00"/>
+    <junction id="Start" type="dead_end" x="0.00" y="0.00" incLanes="" intLanes="" shape="-0.00,0.00 -0.00,-10.50"/>
+    <junction id="ZoneStart" type="priority" x="500.00" y="0.00" incLanes="MainApproach_0 MainApproach_1 MainApproach_2" intLanes=":ZoneStart_0_0 :ZoneStart_0_1 :ZoneStart_0_2" shape="500.00,0.00 500.00,-10.50 500.00,0.00">
+        <request index="0" response="000" foes="000" cont="0"/>
+        <request index="1" response="000" foes="000" cont="0"/>
+        <request index="2" response="000" foes="000" cont="0"/>
+    </junction>
+
+    <connection from="MainApproach" to="Road" fromLane="0" toLane="0" via=":ZoneStart_0_0" dir="s" state="M"/>
+    <connection from="MainApproach" to="Road" fromLane="1" toLane="1" via=":ZoneStart_0_1" dir="s" state="M"/>
+    <connection from="MainApproach" to="Road" fromLane="2" toLane="2" via=":ZoneStart_0_2" dir="s" state="M"/>
+
+    <connection from=":ZoneStart_0" to="Road" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":ZoneStart_0" to="Road" fromLane="1" toLane="1" dir="s" state="M"/>
+    <connection from=":ZoneStart_0" to="Road" fromLane="2" toLane="2" dir="s" state="M"/>
 
 </net>

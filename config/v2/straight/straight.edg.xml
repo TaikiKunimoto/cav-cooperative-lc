@@ -1,4 +1,5 @@
 <!-- build_networks.py が生成する。手で直さず build_networks.py を直す（straight） -->
 <edges>
-    <edge id="Road" from="Start" to="End" numLanes="3" speed="27.78" length="1000.00" priority="10"/>
+    <edge id="MainApproach" from="Start" to="ZoneStart" numLanes="3" speed="27.78" length="500.00" priority="10"/>
+    <edge id="Road" from="ZoneStart" to="End" numLanes="3" speed="27.78" length="700.00" priority="10"/>
 </edges>

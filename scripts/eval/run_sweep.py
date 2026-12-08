@@ -59,7 +59,8 @@ Q_QUICK = [2000, 3000]
 F_QUICK = [0.4]
 SEEDS_QUICK = [1, 2]
 
-# straight + 車線封鎖（B シナリオ）。lane=1（3車線の真ん中）, pos=500（道路中央）, appear=60s
+# straight + 車線封鎖（B シナリオ）。lane=1（3車線の真ん中）, pos=500（区間 700 m の入口から 500 m。回避の要求は区間の入口から出て、
+# 封鎖の後ろに 200 m 残る）, appear=60s
 # （中央車線で停止車両が発生→後続へ回避必須LCをエスカレーション）。
 STRAIGHT_OBSTACLE = "1,500,60"
 

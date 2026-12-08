@@ -95,22 +95,25 @@ class Environment(BaseModel):
 
 # 5 環境の道路網は config/v2/build_networks.py が作る。共通: 車線幅 3.5 m、本線 100 km/h、合流ランプ 40 km/h（合流車は加速車線で
 # 合流の速度 65 km/h まで加速してから本線へ移る）、出口ランプは本線と同じ速度（評価区間の外）、区間の手前の本線 500 m・
-# 合流ランプ 300 m、区間の後ろ 200 m。
+# 合流ランプ 300 m、区間の後ろ 200 m（封鎖付き直線は区間の中に封鎖の後ろ 200 m を含め、区間の後ろの道路は無い）。
 # 区間長（mainlane_length）と締切は道路網の区間の長さとちょうど同じ値にする。
 
-# --- 環境① S-D 単一分流: 本線 3 車線の区間（1,000 m）の終わり DivergeStart で lane0 が出口（ExitRamp）と本線に分かれる。
-# 出口へ行く車は締切（分岐点）の ACTIVATION_MARGIN 手前から右端 lane0 へ必須LC＝調停の本体。through と lane1,2 は MainLane へ ---
+# --- 環境① S-D 単一分流: 手前の本線（3 車線、500 m）に続く区間（500 m）の終わり DivergeStart で lane0 が出口（ExitRamp）と
+# 本線に分かれる。出口へ行く車は締切（分岐点）の ACTIVATION_MARGIN 手前（＝区間の入口）から右端 lane0 へ必須LC＝調停の本体。
+# through と lane1,2 は MainLane へ ---
 DIVERGE = Environment(
     name="diverge",
     sumocfg="../config/v2/diverge/diverge.sumocfg",
     mainlane_edge="DivergeZone",  # 本線3車線の調停区間（lane0=右端=出口側。DivergeStart で lane0→ExitRamp 分岐）
-    mainlane_length=1000.0,  # DivergeStart（lane0 がオフランプ車線へ分岐する位置）＝ 締切
+    mainlane_length=500.0,  # DivergeStart（lane0 がオフランプ車線へ分岐する位置）＝ 締切
     through_lanes=(0, 1, 2),  # lane0 も MainLane へ続く（ExitRamp への分岐と並列）
     groups=(
-        # 直進（必須LCなし）。本線3車線（DivergeZone → MainLane）
-        Group(name="through", route="r_pass", weight=1.0),
+        # 直進（必須LCなし）。本線3車線（MainApproach → DivergeZone → MainLane）
+        Group(name="through", route="r_pass", weight=1.0, depart_edge="MainApproach"),
         # 分流（本線右端 lane0 へ必須LC＝調停、締切=DivergeStart）→ lane0 から ExitRamp(オフランプ車線)へ抜け出口
-        Group(name="exiting", route="r_exit", weight=1.0, target_lane=0, deadline_pos=1000.0),
+        Group(
+            name="exiting", route="r_exit", weight=1.0, target_lane=0, deadline_pos=500.0, depart_edge="MainApproach"
+        ),
     ),
 )
 
@@ -132,15 +135,18 @@ MERGE = Environment(
     ),
 )
 
-# --- 環境③ 素地 = 直進3車線（straight, 1000m）。障害物Bは --obstacle で動的に発生させる（突発タイミング＝パラメータ）---
-# 例: env③ S-B1 = `--env straight --obstacle 1,600,80`（Lane1・pos600・t80 で停止車両を発生）
+# --- 環境③ 素地 = 手前の本線（3 車線、500 m）に続く直進3車線（straight, 700 m）。障害物Bは --obstacle で動的に発生させる
+# （突発タイミング＝パラメータ）。評価では lane1・500 m・60 s（区間の入口＝封鎖の ACTIVATION_MARGIN 手前から回避の要求が
+# 出て、封鎖の後ろに 200 m 残る）---
+# 例: `--env straight --obstacle 1,500,60`（Lane1・pos500・t60 で停止車両を発生）
 STRAIGHT = Environment(
     name="straight",
     sumocfg="../config/v2/straight/straight.sumocfg",
     mainlane_edge="Road",
-    mainlane_length=1000.0,
+    mainlane_length=700.0,
     through_lanes=(0, 1, 2),
-    groups=(Group(name="through", route="r_main", weight=1.0),),  # 全車 through（必須LCは障害物で動的付与）
+    # 全車 through（必須LCは障害物で動的付与）。本線3車線（MainApproach → Road）
+    groups=(Group(name="through", route="r_main", weight=1.0, depart_edge="MainApproach"),),
 )
 
 # --- 環境⑤ MD-2 両側織込み（上下対称, 4車線コア 1:2:1、610 m）。WeaveStart で上下2本の合流ランプが連結し

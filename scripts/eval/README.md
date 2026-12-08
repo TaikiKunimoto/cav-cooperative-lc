@@ -80,5 +80,5 @@ uv run python scripts/eval/run_all.py --skip-sweep
 
 ## 注意・前提
 
-- v1（高速版）net は **2496m**・v2 diverge は **1000m** と形状が異なるため、交通効率の比較は**平均速度／スループット（対供給）で行い、走行時間の絶対値は直接比較しない**（要 caveat）。
+- v1（高速版）net は **2496m**・v2 diverge は **手前 500 m＋区間 500 m** と形状が異なるため、交通効率の比較は**平均速度／スループット（対供給）で行い、走行時間の絶対値は直接比較しない**（要 caveat）。
 - 実行には `SUMO_HOME` が必要（headless `sumo`）。

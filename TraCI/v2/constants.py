@@ -34,7 +34,7 @@ TIME_STEP: float = 0.1  # [s] シミュレーション時間ステップ
 R: float = 50.0  # [m] 1回のLCに残す余地（多段LCの実効距離 dist=(D−pos)−(k−1)·R）
 TC: float = TIME_STEP  # [s] 調停周期（Tc=シミュレーション刻みで開始、後でstepから分離可能）
 DELAY: float = 0.0  # [s] 通信遅延 δ（理想0・段階4で増加。G_req の空走項 v×δ に使う）
-ACTIVATION_MARGIN: float = 400.0  # [m] 早め固定活性化: 締切Dの何m手前から要求を活性化するか
+ACTIVATION_MARGIN: float = 500.0  # [m] 早め固定活性化: 締切Dの何m手前から要求を活性化するか（分流・封鎖）
 # 締切前の保持: 挿入できていない要求車に、締切 D までの実距離がこの値以下のとき「D で HOLD_DECEL の減速で止まれる
 # 速度」√(2·HOLD_DECEL·残距離) を速度の上限として与える（止まる計画は立てず、整列・挿入は続ける）。分岐直前まで
 # 巡航→lane-drop 端で急停止、を避ける挙動品質用（EDF 鍵には載せない）。0 で無効。
@@ -85,7 +85,7 @@ COOP_YIELD: float = 1.0
 POSITION_ORDER: float = 0.0
 # --- 任意の車線変更（速度利得）。提供車を付けず（協調しない）、必須の車線変更の邪魔をしない範囲で、速く流れている
 # 隣の車線へ移る（Discretionary）。L・D・T と判定のしきい値は、調整できるパラメータとして残す ---
-DISCRETIONARY_LC: float = 1.0  # 使うか（0 で外す＝比較用）
+DISCRETIONARY_LC: float = 0.0  # 使うか（既定 0＝使わない。1 で使う）
 DLC_LOOKAHEAD: float = 100.0  # [m] L: 車線ごとの速さ（前方の車の平均速度。いなければ制限速度）を測る範囲
 # 速度利得の判定は SUMO の LC2013（1.27.0 の MSLCM_LC2013.cpp）と同じ形: 左右の車線ごとに、差の割合
 # g = (v_隣 − v_自車線) / max(v_隣, DLC_GAIN_MIN_SPEED) を毎 step 積み上げ（自車線の方が速ければ 0.5^Δt、

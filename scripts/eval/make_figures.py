@@ -244,7 +244,7 @@ def fig3_baseline_diverge(df: pd.DataFrame) -> None:
     fig.text(
         0.5,
         0.005,
-        "Caveat: geometry differs (v1 net 2496 m free-flow, no tight deadline; v2 diverge 1000 m with hard LC deadline). "
+        "Caveat: geometry differs (v1 net 2496 m free-flow, no tight deadline; v2 diverge 500 m section after a 500 m approach, with hard LC deadline). "
         "Throughput is comparable up to ~3500 veh/h; absolute speed is NOT a clean head-to-head.",
         ha="center",
         va="bottom",

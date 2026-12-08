@@ -40,8 +40,9 @@ class Geometry:
     # 表 5-16。合流の先に分流がある場合は、織り込み区間の交通容量から求めた長さと比べて長いほうをとる）
     weave: float = 275.0
     weave2: float = 610.0  # 両側織り込み区間（2,000 ft）
-    diverge: float = 1000.0  # 分流の区間（締切＝分岐点）
-    straight: float = 1000.0  # 封鎖付き直線
+    diverge: float = 500.0  # 分流の区間（締切＝分岐点）。要求の開始（締切の ACTIVATION_MARGIN 手前）と同じ長さ
+    # 封鎖付き直線の区間。封鎖（実行時に --obstacle で作る。評価では 500 m）までの要求の出る範囲と、その後ろ 200 m
+    straight: float = 700.0
 
     def __post_init__(self) -> None:
         for name, value in vars(self).items():
@@ -136,17 +137,21 @@ class Network:
 
     @classmethod
     def diverge(cls, geo: Geometry) -> "Network":
-        """単一分流: 本線 3 車線の区間の終わりで lane0 が出口と本線に分かれる（締切＝分岐点）。"""
+        """単一分流: 手前の本線（3 車線）に続く区間の終わりで lane0 が出口と本線に分かれる（締切＝分岐点）。"""
         n = cls("diverge")
-        n.node("MainStart", -geo.diverge, 0.0, "dead_end")
+        n.node("MainStart", -geo.diverge - geo.approach, 0.0, "dead_end")
+        n.node("ZoneStart", -geo.diverge, 0.0)
         n.node("DivergeStart", 0.0, 0.0)
         n.node("End", geo.downstream, 0.0, "dead_end")
         lane0 = -2 * geo.lane_width  # 区間の lane0 の左端（形の線から 2 車線分右）
         n.node("ExitEnd", geo.downstream, lane0 - 5.0, "dead_end")
-        n.edge("DivergeZone", ("MainStart", "DivergeStart"), 3, geo.main_speed, geo.diverge, 10)
+        n.edge("MainApproach", ("MainStart", "ZoneStart"), 3, geo.main_speed, geo.approach, 10)
+        n.edge("DivergeZone", ("ZoneStart", "DivergeStart"), 3, geo.main_speed, geo.diverge, 10)
         n.edge("MainLane", ("DivergeStart", "End"), 3, geo.main_speed, geo.downstream, 10)
         exit_shape = RampShape.outward(0.0, geo.downstream, lane0, lane0 - 5.0)
         n.edge("ExitRamp", ("DivergeStart", "ExitEnd"), 1, geo.exit_ramp_speed, geo.downstream, 1, shape=exit_shape)
+        for lane in range(3):
+            n.connect("MainApproach", lane, "DivergeZone", lane)
         n.connect("DivergeZone", 0, "MainLane", 0)
         n.connect("DivergeZone", 0, "ExitRamp", 0)
         n.connect("DivergeZone", 1, "MainLane", 1)
@@ -244,11 +249,15 @@ class Network:
 
     @classmethod
     def straight(cls, geo: Geometry) -> "Network":
-        """封鎖付き直線: 3 車線の 1 本道（障害物は実行時に --obstacle で作る）。"""
+        """封鎖付き直線: 手前の本線に続く 3 車線の 1 本道（障害物は実行時に --obstacle で作る）。"""
         n = cls("straight")
-        n.node("Start", 0.0, 0.0, "dead_end")
+        n.node("Start", -geo.approach, 0.0, "dead_end")
+        n.node("ZoneStart", 0.0, 0.0)
         n.node("End", geo.straight, 0.0, "dead_end")
-        n.edge("Road", ("Start", "End"), 3, geo.main_speed, geo.straight, 10)
+        n.edge("MainApproach", ("Start", "ZoneStart"), 3, geo.main_speed, geo.approach, 10)
+        n.edge("Road", ("ZoneStart", "End"), 3, geo.main_speed, geo.straight, 10)
+        for lane in range(3):
+            n.connect("MainApproach", lane, "Road", lane)
         return n
 
     @classmethod

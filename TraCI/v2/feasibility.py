@@ -4,12 +4,17 @@ SUMO の車線変更は 1 step で終わり、TraCI の changeLane は lane chan
 そのため、車体が重なる位置への車線変更や、横に重なった 2 台が互いの車線へ移る「すり抜け」も通ってしまう
 （SUMO はこれを衝突と数えないことがある）。毎 step の車線と縦位置を前 step と比べて、その回数を数える。
 車線を移ってから LC_REVERSAL_WINDOW 秒以内に元の車線へ戻った回数も数える（現実の車は 1 回目の車線変更が終わる前に
-戻れない）。
+戻れない）。待っている操作を持たずにルートへ続かない車線にいた車も数える（その車線の終わりで止まってしまうため）。
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from v2.constants import LC_REVERSAL_WINDOW, VEH_LENGTH
+
+if TYPE_CHECKING:
+    from v2.v2_cav import V2CAV
 
 # 本線 edge 上の車の (車線インデックス, 縦位置〔前端〕)
 LanePositions = dict[str, tuple[int, float]]
@@ -60,3 +65,25 @@ class LaneChangeReversals:
             if last is not None and last[0] == lane and now - last[1] <= LC_REVERSAL_WINDOW:
                 self.count += 1
             self.last_change[vid] = (prev[vid][0], now)
+
+
+@dataclass
+class StrandedVehicles:
+    """待っている操作を持たずに、ルートへ続かない車線（加速車線・出口へ抜ける補助車線など）にいた車（観測のみ）。
+
+    車線変更は必須の操作（行き先・障害物の回避・回避のあとの戻り）と任意の車線変更でしか起きない。任意の車線変更を
+    使わない既定（``DISCRETIONARY_LC`` = 0）では、通過車がそうした車線へ入るのは回避のときだけで、そのときは戻る操作が
+    付くので 0 になるはず。その状態の車が出たら気づけるように、車の数を数える（同じ車は 1 回）。
+    """
+
+    ids: set[str] = field(default_factory=set)
+
+    def update(self, active: Iterable["V2CAV"], edge: str) -> None:
+        """本線 edge にいる車のうち、操作を持たずにルートへ続かない車線にいる車を記録する（毎 step）。"""
+        for veh in active:
+            if veh.off_route_without_operation(edge):
+                self.ids.add(veh.id)
+
+    @property
+    def count(self) -> int:
+        return len(self.ids)
