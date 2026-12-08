@@ -1,0 +1,6 @@
+<!-- build_networks.py が生成する。手で直さず build_networks.py を直す（straight） -->
+<connections>
+    <connection from="MainApproach" to="Road" fromLane="0" toLane="0"/>
+    <connection from="MainApproach" to="Road" fromLane="1" toLane="1"/>
+    <connection from="MainApproach" to="Road" fromLane="2" toLane="2"/>
+</connections>

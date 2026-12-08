@@ -34,7 +34,7 @@ from v2.constants import (
 from v2.comm import CommLayer
 from v2.cosim import Ns3Link
 from v2.environment import Environment, Group
-from v2.feasibility import Feasibility, LanePositions, LaneChangeReversals
+from v2.feasibility import Feasibility, LanePositions, LaneChangeReversals, StrandedVehicles
 from v2.layer1.priority import EDF, FCFS, Key, KeyedRequest
 from v2.layer1.rsu import RSU, Assignment
 from v2.layer2.discretionary import Discretionary, DiscretionaryCounts
@@ -142,6 +142,7 @@ class V2Simulation(BaseModel):
         overlap_lc = 0  # 車体が重なる位置への車線変更の数（0 であるべき）
         crossing_lc = 0  # 横に重なった 2 台が互いの車線へ移ったすり抜けの数（0 であるべき）
         reversals = LaneChangeReversals()  # 車線を移ってすぐ元の車線へ戻った数（0 であるべき）
+        stranded = StrandedVehicles()  # 操作を持たずにルートへ続かない車線にいた車の数（0 であるべき）
         discretionary = DiscretionaryCounts()  # 任意の車線変更の回数と、条件 4・5 で止めた回数
         arbitration_timing = ArbitrationTiming()  # 調停 1 周期ごとの計算時間（壁時計。調停の結果は変えない）
 
@@ -223,6 +224,7 @@ class V2Simulation(BaseModel):
             overlap_lc += overlap
             crossing_lc += crossing
             reversals.update(prev_lanes, cur_lanes, current_time)
+            stranded.update(active, self.env.mainlane_edge)
             prev_lanes = cur_lanes
 
             # --- 突発障害物（位置到達トリガ）。appear_time 以降、指定レーンで pos に到達した最初の車を停止＝障害物化 ---
@@ -379,6 +381,7 @@ class V2Simulation(BaseModel):
             f"pass-through lane changes: {crossing_lc}; lane changes back within {LC_REVERSAL_WINDOW:g} s: "
             f"{reversals.count} (all should be 0)"
         )
+        print(f"Feasibility: vehicles in a lane off their route without an operation: {stranded.count} (should be 0)")
         print(
             f"Discretionary: lane changes: {discretionary.lane_changes}; blocked (vehicle-steps) by provider role: "
             f"{discretionary.blocked_provider}; by requester clearance: {discretionary.blocked_clearance}"

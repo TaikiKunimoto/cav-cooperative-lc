@@ -84,11 +84,11 @@ uv run python -m v2 1 3400 0.5 --env diverge --obstacle 1,1500,80 --nogui   # �
 |---|---|---|---|
 | ① | 単一分流 D | 出口ランプ | `--env diverge` |
 | ② | 単一合流 M | 加速車線 | `--env merge` |
-| ③ | 単一障害物 B | 中央車線封鎖 | `--env straight --obstacle 1,1500,80` |
+| ③ | 単一障害物 B | 中央車線封鎖 | `--env straight --obstacle 1,500,60` |
 | ④ | M+D 織込み | 補助車線 weave | `--env weave` |
 | ⑤ | M+D 両側織込み | 合流下＋分流上 | `--env weave2` |
 | ⑥ | M+B | 合流近傍の封鎖 | `--env merge --obstacle 2,100,20` |
-| ⑦ | D+B | 分流近傍の封鎖 | `--env diverge --obstacle 1,1500,80` |
+| ⑦ | D+B | 分流近傍の封鎖 | `--env diverge --obstacle 1,300,60` |
 
 障害物は `straight` 以外（merge/diverge/weave/weave2）にも付与でき、新しい組合せも作れます。
 評価パラメータ（車線数 N・要素間距離 d・負荷 ρ・必須LC比率 f・突発タイミング）を各環境に掛けて評価条件を構成します。

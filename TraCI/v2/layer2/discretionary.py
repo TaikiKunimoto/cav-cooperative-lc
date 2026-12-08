@@ -36,7 +36,7 @@ import sys
 
 from status.status import CarStatus
 from v2.comm import CommLayer
-from utils.traci_wrapper import get_edge_lane_number, get_lane_max_speed, get_veh_best_lane_offsets
+from utils.traci_wrapper import get_edge_lane_number, get_lane_max_speed
 from v2.constants import (
     DISCRETIONARY_LC,
     DLC_COOLDOWN,
@@ -262,10 +262,7 @@ class Discretionary:
     @staticmethod
     def _route_lane_offsets(veh: V2CAV, edge: str) -> dict[int, int]:
         """車線ごとの「ルートを続けるのに要る車線変更の数」。同じ edge にいるあいだは最初に取った値を使う。"""
-        if veh.route_lane_offsets_edge != edge:
-            veh.route_lane_offsets = get_veh_best_lane_offsets(veh.id)
-            veh.route_lane_offsets_edge = edge
-        return veh.route_lane_offsets
+        return veh.route_lane_offsets_on(edge)
 
     @staticmethod
     def _insertion_ok(veh: V2CAV, new_lane: int, lane: int, committed: dict[int, list[tuple[float, float]]]) -> bool:
