@@ -14,7 +14,7 @@ route 名（r_exit/r_pass）には依存しない。
 from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction
-from v2.constants import ACTIVATION_MARGIN, HOLD_DECEL, MAX_ACCEL, MERGE_SPEED, R
+from v2.constants import ACTIVATION_MARGIN, HOLD_DECEL, HOLD_END_MARGIN, MAX_ACCEL, MERGE_SPEED, R
 from v2.snapshot import Snapshot, VehObs
 
 
@@ -149,7 +149,8 @@ class LCRequest(BaseModel):
         遅い渋滞時は、その流れの速さまで加速すれば足りる）。今の速度がこれに届いておらず、MAX_ACCEL で届いてから
         HOLD_DECEL で締切に止まれるだけの距離が残っていれば加速の途中とする。距離が残っていない（加速車線の終わりが
         近い）ときは加速の途中とみなさず、今の速度のまま挿入判定だけで移れるようにする（締切に間に合わせる）。
-        残りの距離は EDF の鍵と同じく、このあとに残る車線変更の分 (k − 1)·R を引いて測る。
+        残りの距離は EDF の鍵と同じく、このあとに残る車線変更の分 (k − 1)·R を引き、保持の位置と同じく HOLD_END_MARGIN を
+        引いて測る。
         """
         step = 1 if req.direction == CarAction.CHANGE_LEFT else -1
         merge_speed = MERGE_SPEED
@@ -161,7 +162,7 @@ class LCRequest(BaseModel):
                 break
         if speed >= merge_speed:
             return False
-        remaining = (req.deadline_pos - req.current_pos) - (req.remaining_k - 1) * R
+        remaining = (req.deadline_pos - req.current_pos) - (req.remaining_k - 1) * R - HOLD_END_MARGIN
         needed = (merge_speed**2 - speed**2) / (2 * MAX_ACCEL) + merge_speed**2 / (2 * HOLD_DECEL)
         return remaining >= needed
 

@@ -49,6 +49,7 @@ from v2.constants import (
     FOLLOW_TAU,
     FRONT_YIELD_LOOKBACK,
     HOLD_DECEL,
+    HOLD_END_MARGIN,
     HOLD_MARGIN,
     LC_SAFETY_MARGIN,
     MAX_DECEL,
@@ -264,6 +265,11 @@ class Layer2:
         メッセージが届いていない（遅延中・ロス・TTL 切れ）ときは譲らない。要求車が解決済み、または後続側の隙間が
         足りていて前側の不足でも譲らないとき（YIELD_ON_FRONT）も譲らない。提供車を兼ねる要求車が今 step に自力で
         車線を移ったときも譲らない（もう目標車線にいない）。要求車の位置・速度・不足量はメッセージの値（送信時点）を使う。
+
+        止まった要求車（YIELD_MIN_SPEED 未満）には、後続側の隙間が足りていても譲る（``_yield_to_stopped``）。
+        入れないのは前の車がまだ抜けていないためで、提供車が入る場所の手前で止まって待てば、前の車が抜けたところで
+        要求車が入れる。後続側が足りた step に譲りをやめると、提供車は止まれない速さで要求車の横を通り過ぎて
+        次の前の車になり、後ろの車も同じことをくり返して、要求車が入れないまま待ち続ける。
         """
         provider = by_id.get(provider_id)
         if provider is None or provider_id in changed:
@@ -274,6 +280,9 @@ class Layer2:
             return False
         if message.resolved:
             return False
+        if message.speed < YIELD_MIN_SPEED:
+            Layer2._provider_yield(provider, message, now)  # 止まった要求車: _yield_to_stopped
+            return True
         yield_on_front = YIELD_ON_FRONT > 0 and not message.front_ok
         if yield_on_front and YIELD_ON_FRONT >= 2:
             yield_on_front = Layer2._front_room_from_rear_slack(provider, message, message.front_short)
@@ -305,8 +314,9 @@ class Layer2:
 
     @staticmethod
     def _hold_pos(req: LCRequest) -> float:
-        """要求車が保持で止まる位置。STAGE_HOLD のときは次の 1 段の締切（中間の締切 D − (k − 1)·R）、でなければ締切 D。"""
-        return req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos
+        """要求車が保持で止まる位置。締切の HOLD_END_MARGIN 手前（締切は STAGE_HOLD のときは次の 1 段の締切
+        D − (k − 1)·R、でなければ D）。締切は車線のつながりの端と重なるので、端に着く前に止める。"""
+        return (req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos) - HOLD_END_MARGIN
 
     @staticmethod
     def _insertion_check_live(veh_id: str, ego_speed: float, going_right: bool) -> InsertionCheck:
@@ -535,8 +545,8 @@ class Layer2:
     def _provider_yield(provider: V2CAV, requester: MovingVehicle, now: float, extra: float = 0.0) -> None:
         """提供車が要求車の後方に挿入可能な隙間を作る（必要なときだけ・有界に譲る）。
 
-        呼ばれるのは、要求車の自力挿入が「後続側の隙間不足」で落ちたときだけ（先行側の不足や整列で解ける場合は
-        譲らない）。必要量は挿入判定と同じ相対制動 ``Safety.net_required(v_提供, v_要求)``（提供車が後続）で測り、
+        呼ばれるのは、要求車の自力挿入が「後続側の隙間不足」で落ちたときと、要求車が止まっているときだけ（走行中の
+        要求車が先行側の不足や整列で解ける場合は譲らない）。必要量は挿入判定と同じ相対制動 ``Safety.net_required(v_提供, v_要求)``（提供車が後続）で測り、
         自分との隙間が既に足りていれば何もしない（足りないのは別の後続＝譲っても解けない）。
 
         - 要求車が走行中: 「要求車速度 − YIELD_DELTA」（ただし要求車速度の YIELD_MIN_RATIO 以上）を目標に、
@@ -616,22 +626,22 @@ class Layer2:
 
     @staticmethod
     def _hold_before_deadline(requester: V2CAV, req: LCRequest) -> None:
-        """挿入できていない要求車に、保持の位置（締切 D。STAGE_HOLD のときは次の 1 段の締切）で HOLD_DECEL の減速で
-        止まれる速度 √(2·HOLD_DECEL·残距離) を上限として与える。
+        """挿入できていない要求車に、保持の位置（締切 D の HOLD_END_MARGIN 手前。STAGE_HOLD のときは次の 1 段の締切の
+        手前）で HOLD_DECEL の減速で止まれる速度 √(2·HOLD_DECEL·残距離) を上限として与える。
 
         分岐直前まで巡航して SUMO トポロジー（teleport 無効の lane-drop）で急停止するのを避ける挙動品質（F5）。
         旧実装の「D で停止する減速で目標 0 を指令」は、100 m 手前から全車が止まる計画で減速して流れを落とし、
         減速した要求車と後続の速度差が開いて後続側の必要車間が広がる（かえって入れなくなる）副作用があった。
         上限なので、整列・挿入はそのまま続く。候補として出すので前車が近ければ追従の最大減速が勝つ。
-        2 回以上移る車が中間の締切を越えてしまったときは、そこで止まる（上限 0）。
+        保持の位置を越えてしまったとき（2 回以上移る車が中間の締切を越えた、離散の 1 step で行き過ぎた）は、そこで
+        止まる（上限 0）。保持の位置は車線の端の手前なので、端に着く前に止まり、SUMO の端の停止に任せない。
         """
         remaining = (
             Layer2._hold_pos(req) - req.current_pos
         )  # 保持の位置までの残距離（要求は road==mainlane の同一フレームで生成）
         if remaining <= 0:
-            if req.remaining_k >= 2 and STAGE_HOLD > 0:
-                requester.propose("hold", 0.0, abs(MAX_DECEL))  # 中間の締切を越えた多段の車
-            return  # 既に D を越えていれば SUMO トポロジーに任せる
+            requester.propose("hold", 0.0, abs(MAX_DECEL))
+            return
         v_hold = math.sqrt(2 * HOLD_DECEL * remaining)
         requester.propose("hold", v_hold, abs(MAX_DECEL))
 
