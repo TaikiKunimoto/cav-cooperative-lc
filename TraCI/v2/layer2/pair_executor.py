@@ -265,6 +265,11 @@ class Layer2:
         メッセージが届いていない（遅延中・ロス・TTL 切れ）ときは譲らない。要求車が解決済み、または後続側の隙間が
         足りていて前側の不足でも譲らないとき（YIELD_ON_FRONT）も譲らない。提供車を兼ねる要求車が今 step に自力で
         車線を移ったときも譲らない（もう目標車線にいない）。要求車の位置・速度・不足量はメッセージの値（送信時点）を使う。
+
+        止まった要求車（YIELD_MIN_SPEED 未満）には、後続側の隙間が足りていても譲る（``_yield_to_stopped``）。
+        入れないのは前の車がまだ抜けていないためで、提供車が入る場所の手前で止まって待てば、前の車が抜けたところで
+        要求車が入れる。後続側が足りた step に譲りをやめると、提供車は止まれない速さで要求車の横を通り過ぎて
+        次の前の車になり、後ろの車も同じことをくり返して、要求車が入れないまま待ち続ける。
         """
         provider = by_id.get(provider_id)
         if provider is None or provider_id in changed:
@@ -275,6 +280,9 @@ class Layer2:
             return False
         if message.resolved:
             return False
+        if message.speed < YIELD_MIN_SPEED:
+            Layer2._provider_yield(provider, message, now)  # 止まった要求車: _yield_to_stopped
+            return True
         yield_on_front = YIELD_ON_FRONT > 0 and not message.front_ok
         if yield_on_front and YIELD_ON_FRONT >= 2:
             yield_on_front = Layer2._front_room_from_rear_slack(provider, message, message.front_short)
@@ -537,8 +545,8 @@ class Layer2:
     def _provider_yield(provider: V2CAV, requester: MovingVehicle, now: float, extra: float = 0.0) -> None:
         """提供車が要求車の後方に挿入可能な隙間を作る（必要なときだけ・有界に譲る）。
 
-        呼ばれるのは、要求車の自力挿入が「後続側の隙間不足」で落ちたときだけ（先行側の不足や整列で解ける場合は
-        譲らない）。必要量は挿入判定と同じ相対制動 ``Safety.net_required(v_提供, v_要求)``（提供車が後続）で測り、
+        呼ばれるのは、要求車の自力挿入が「後続側の隙間不足」で落ちたときと、要求車が止まっているときだけ（走行中の
+        要求車が先行側の不足や整列で解ける場合は譲らない）。必要量は挿入判定と同じ相対制動 ``Safety.net_required(v_提供, v_要求)``（提供車が後続）で測り、
         自分との隙間が既に足りていれば何もしない（足りないのは別の後続＝譲っても解けない）。
 
         - 要求車が走行中: 「要求車速度 − YIELD_DELTA」（ただし要求車速度の YIELD_MIN_RATIO 以上）を目標に、
