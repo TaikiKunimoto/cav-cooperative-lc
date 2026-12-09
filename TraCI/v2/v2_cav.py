@@ -45,6 +45,7 @@ from v2.constants import (
     OBSTACLE_DECEL,
     SUMO_DEFAULT_LC_MODE,
     TIME_STEP,
+    YIELD_MIN_SPEED,
 )
 from v2.layer2.safety import Safety
 from v2.lc_request import LCOperation, LCRequest
@@ -246,6 +247,7 @@ class V2CAV(BaseModel):
         "hold_steps",
         "order_steps",
         "min_speed",
+        "stopped_time",
     ]
 
     def mandatory_request_rows(self, env_name: str, collided: bool, phase: str) -> "list[dict[str, Any]]":
@@ -254,7 +256,7 @@ class V2CAV(BaseModel):
         失敗個票（mandatory_failure_rows）と異なり完了した要求も1行ずつ出す。集計側が
         margin = deadline_pos − completion_pos [m]、所要時間 = completion_time − activation_time [s]
         を計算できるよう生値のまま出力する。未完了要求は completion_* が空欄になる。
-        締切の手前で待った記録（hold_* / order_steps / min_speed）は ``record_wait_rule`` と
+        締切の手前で待った記録（hold_* / order_steps / min_speed / stopped_time）は ``record_wait_rule`` と
         ``update_request_speed`` が数えた値。非協調（Layer2 が動かない）では hold_steps・order_steps は 0。
         """
         rows: list[dict[str, Any]] = []
@@ -287,17 +289,20 @@ class V2CAV(BaseModel):
                     "hold_steps": op.hold_steps,
                     "order_steps": op.order_steps,
                     "min_speed": op.min_speed,
+                    "stopped_time": round(op.stopped_time, 6),  # 0.1 s の足し算の丸め誤差を落とす
                 }
             )
         return rows
 
     def update_request_speed(self) -> None:
-        """活性化済みで未完了の操作に、この step の速度で最低速度を更新する（要求個票の min_speed。全ポリシー共通）。"""
+        """活性化済みで未完了の操作に、この step の速度で最低速度・1 m/s 未満だった時間を更新する（要求個票の min_speed・stopped_time。全ポリシー共通）。"""
         for op in self.operations:
             if not op.activated or op.completed_in_time or op.is_return:
                 continue
             if op.min_speed is None or self.speed < op.min_speed:
                 op.min_speed = self.speed
+            if self.speed < YIELD_MIN_SPEED:
+                op.stopped_time += TIME_STEP
 
     def record_wait_rule(self, rule: str) -> None:
         """この step に採用した速度の規則が保持・対向の順番なら、要求を出している操作に数える（要求個票の hold_* / order_steps）。

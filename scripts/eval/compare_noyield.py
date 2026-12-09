@@ -8,6 +8,7 @@
     held     保持の上限で速度が決まったことのある要求（hold_steps > 0）
     stopped  活性化から完了までの最低速度が YIELD_MIN_SPEED 未満の要求（min_speed < 1 m/s）
     t_p50/t_p90   活性化から完了までの時間の中央値・90%点 [s]（締切内に完了した要求）
+    stop_max/stop_over20   活性化から完了までに 1 m/s 未満だった時間（stopped_time）の最大 [s] と、それが 20 s を超えた要求の数
     margin_p10/margin_p50   完了時の残距離（締切位置 − 完了位置）の 10%点・中央値 [m]
 
 封鎖付き straight は、make_b2_outputs.py の実験 1 と同じ表・図（封鎖後のスループット・最大待ち行列・急減速・回避完了位置の
@@ -33,6 +34,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import make_b2_outputs as b2  # noqa: E402
+from request_stats import RequestStats  # noqa: E402
 
 OUT_DIR = SCRIPT_DIR / "out" / "tsk128_noyield"
 METHODS = ("v2", "v2-noyield-pos")
@@ -58,7 +60,6 @@ RUN_COLS = {  # 本体の CSV（末尾 1 行）から拾う列 → 出力名
     "traffic volume": "throughput",
 }
 KEYS = ["scenario", "q", "f", "seed"]
-REQ_NUMERIC = ["activation_time", "completion_time", "deadline_pos", "completion_pos", "hold_steps", "min_speed"]
 
 
 def _float(v: str | None) -> float:
@@ -92,11 +93,7 @@ def load(raw_dir: Path, method: str) -> tuple[pd.DataFrame, pd.DataFrame]:
         runs.append(meta | {dst: _float(rows[-1].get(src)) for src, dst in RUN_COLS.items()})
         req_path = path.with_name(path.stem + "__requests.csv")
         if req_path.exists():
-            df = pd.read_csv(req_path)
-            for col in REQ_NUMERIC:  # 空欄や未完了の値を NaN にそろえる（列が文字列で読まれる run がある）
-                df[col] = pd.to_numeric(df[col], errors="coerce")
-            df = df[df["activation_time"].notna()]
-            reqs.append(df.assign(**meta))
+            reqs.append(RequestStats.read(req_path).assign(**meta))
     if not runs:
         raise ValueError(f"{raw_dir} に方式 {method} の結果 CSV がありません")
     req_df = pd.concat(reqs, ignore_index=True) if reqs else pd.DataFrame()
@@ -124,7 +121,6 @@ def summarize(runs: pd.DataFrame, reqs: pd.DataFrame, by: list[str]) -> pd.DataF
             done=reqs["completed_in_time"].astype(str) == "True",
             held=reqs["hold_steps"].fillna(0) > 0,
             stopped=reqs["min_speed"] < STOP_SPEED,
-            duration=reqs["completion_time"] - reqs["activation_time"],
             margin=reqs["deadline_pos"] - reqs["completion_pos"],
         )
         done = r[r["done"]]
@@ -136,9 +132,8 @@ def summarize(runs: pd.DataFrame, reqs: pd.DataFrame, by: list[str]) -> pd.DataF
                 "stopped": g["stopped"].sum(),
             }
         )
+        req = req.join(RequestStats.summarize(r, by), how="left")
         gd = done.groupby(by)
-        req["t_p50"] = gd["duration"].quantile(0.5)
-        req["t_p90"] = gd["duration"].quantile(0.9)
         req["margin_p10"] = gd["margin"].quantile(0.1)
         req["margin_p50"] = gd["margin"].quantile(0.5)
         req["held_pct"] = 100.0 * req["held"] / req["req_rows"]
