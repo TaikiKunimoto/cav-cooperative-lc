@@ -49,6 +49,7 @@ from v2.constants import (
     FOLLOW_TAU,
     FRONT_YIELD_LOOKBACK,
     HOLD_DECEL,
+    HOLD_END_MARGIN,
     HOLD_MARGIN,
     LC_SAFETY_MARGIN,
     MAX_DECEL,
@@ -305,8 +306,9 @@ class Layer2:
 
     @staticmethod
     def _hold_pos(req: LCRequest) -> float:
-        """要求車が保持で止まる位置。STAGE_HOLD のときは次の 1 段の締切（中間の締切 D − (k − 1)·R）、でなければ締切 D。"""
-        return req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos
+        """要求車が保持で止まる位置。締切の HOLD_END_MARGIN 手前（締切は STAGE_HOLD のときは次の 1 段の締切
+        D − (k − 1)·R、でなければ D）。締切は車線のつながりの端と重なるので、端に着く前に止める。"""
+        return (req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos) - HOLD_END_MARGIN
 
     @staticmethod
     def _insertion_check_live(veh_id: str, ego_speed: float, going_right: bool) -> InsertionCheck:
@@ -616,22 +618,22 @@ class Layer2:
 
     @staticmethod
     def _hold_before_deadline(requester: V2CAV, req: LCRequest) -> None:
-        """挿入できていない要求車に、保持の位置（締切 D。STAGE_HOLD のときは次の 1 段の締切）で HOLD_DECEL の減速で
-        止まれる速度 √(2·HOLD_DECEL·残距離) を上限として与える。
+        """挿入できていない要求車に、保持の位置（締切 D の HOLD_END_MARGIN 手前。STAGE_HOLD のときは次の 1 段の締切の
+        手前）で HOLD_DECEL の減速で止まれる速度 √(2·HOLD_DECEL·残距離) を上限として与える。
 
         分岐直前まで巡航して SUMO トポロジー（teleport 無効の lane-drop）で急停止するのを避ける挙動品質（F5）。
         旧実装の「D で停止する減速で目標 0 を指令」は、100 m 手前から全車が止まる計画で減速して流れを落とし、
         減速した要求車と後続の速度差が開いて後続側の必要車間が広がる（かえって入れなくなる）副作用があった。
         上限なので、整列・挿入はそのまま続く。候補として出すので前車が近ければ追従の最大減速が勝つ。
-        2 回以上移る車が中間の締切を越えてしまったときは、そこで止まる（上限 0）。
+        保持の位置を越えてしまったとき（2 回以上移る車が中間の締切を越えた、離散の 1 step で行き過ぎた）は、そこで
+        止まる（上限 0）。保持の位置は車線の端の手前なので、端に着く前に止まり、SUMO の端の停止に任せない。
         """
         remaining = (
             Layer2._hold_pos(req) - req.current_pos
         )  # 保持の位置までの残距離（要求は road==mainlane の同一フレームで生成）
         if remaining <= 0:
-            if req.remaining_k >= 2 and STAGE_HOLD > 0:
-                requester.propose("hold", 0.0, abs(MAX_DECEL))  # 中間の締切を越えた多段の車
-            return  # 既に D を越えていれば SUMO トポロジーに任せる
+            requester.propose("hold", 0.0, abs(MAX_DECEL))
+            return
         v_hold = math.sqrt(2 * HOLD_DECEL * remaining)
         requester.propose("hold", v_hold, abs(MAX_DECEL))
 
