@@ -23,7 +23,7 @@ from v2.constants import COOP_YIELD, MAX_DECEL, MIN_GAP, SIMPLE_PAIR, VEH_LENGTH
 from v2.layer1.priority import Key, KeyedRequest
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
-from v2.snapshot import Snapshot
+from v2.snapshot import Snapshot, VehObs
 
 if TYPE_CHECKING:
     from v2.v2_cav import V2CAV
@@ -156,23 +156,29 @@ class RSU:
 
     @staticmethod
     def _simple_provider(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
-        """SIMPLE_PAIR の選び方。前の Tc の提供車がまだ要求車の後ろにいればそのまま続ける（要求車が入るまで替えない）。
+        """SIMPLE_PAIR の選び方。提供車にするのは要求車の後ろ（後端の minGap より後ろ）にいる車だけ（横の車はしない）。
 
-        いなければ、要求車の後端の minGap より後ろにいて、YIELD_DECEL 以下の減速で要求車の速度まで下がったときに、入るのに
-        要る隙間（``Safety.net_required``。同じ速度どうしの値）が残る最も近い車を選ぶ（要求車が止まっていれば、その後ろで
-        止まれる車）。``viable`` は縦位置降順（先頭＝最近傍）。
+        前の Tc の提供車がまだ後ろにいればそのまま続ける（要求車が入るまで替えない。横まで出たら外す）。いなければ、
+        YIELD_DECEL 以下の減速で要求車の速度まで下がったときに、入るのに要る隙間（``Safety.net_required``。同じ速度
+        どうしの値）が残る最も近い車を選ぶ（要求車が止まっていれば、その後ろで止まれる車）。``viable`` は縦位置降順
+        （先頭＝最近傍）。
         """
+
+        def gap_of(o: VehObs) -> float | None:
+            if o.lane_pos is None:
+                return None
+            gap = req.current_pos - VEH_LENGTH - o.lane_pos - MIN_GAP
+            return gap if gap >= 0.0 else None  # 横の車（後ろにいない車）は None
+
         for vid in viable:
-            if snap.obs[vid].providing_to == req.veh_id:
+            if snap.obs[vid].providing_to == req.veh_id and gap_of(snap.obs[vid]) is not None:
                 return vid
         v_req = snap.obs[req.veh_id].speed
         for vid in viable:
             o = snap.obs[vid]
-            if o.lane_pos is None:
+            gap = gap_of(o)
+            if gap is None:
                 continue
-            gap = req.current_pos - VEH_LENGTH - o.lane_pos - MIN_GAP
-            if gap < 0.0:
-                continue  # 要求車の真横の車は、下がっても止まった要求車の後ろに隙間を作れない
             closing = max(0.0, o.speed - v_req) ** 2 / (2 * YIELD_DECEL)  # 速度を合わせるまでに詰まる距離
             if gap - closing >= Safety.net_required(v_req, v_req):
                 return vid
