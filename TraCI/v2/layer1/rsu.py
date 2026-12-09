@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction, CarStatus
-from v2.constants import COOP_YIELD, MAX_DECEL, YIELD_MIN_SPEED
+from v2.constants import COOP_YIELD, MAX_DECEL, MIN_GAP, SIMPLE_PAIR, VEH_LENGTH, YIELD_DECEL, YIELD_MIN_SPEED
 from v2.layer1.priority import Key, KeyedRequest
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
@@ -129,6 +129,8 @@ class RSU:
 
         if not viable:
             return None
+        if SIMPLE_PAIR > 0:
+            return RSU._simple_provider(req, snap, viable)
         # members は縦位置降順なので viable も降順（先頭＝最近傍）
         if snap.obs[req.veh_id].speed >= YIELD_MIN_SPEED:
             return viable[0]
@@ -150,6 +152,28 @@ class RSU:
                 and o.speed <= Safety.stop_speed(stop_pos - o.lane_pos)
             ):
                 return vid  # 入る場所の手前で HOLD_DECEL で止まれる最も近い後続
+        return None
+
+    @staticmethod
+    def _simple_provider(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
+        """SIMPLE_PAIR の選び方。前の Tc の提供車がまだ要求車の後ろにいればそのまま続ける（要求車が入るまで替えない）。
+
+        いなければ、要求車の後端の minGap より後ろにいて、要求車の速度まで YIELD_DECEL 以下で下がれる最も近い車を選ぶ
+        （要求車が止まっていれば、そこで止まれる車）。``viable`` は縦位置降順（先頭＝最近傍）。
+        """
+        for vid in viable:
+            if snap.obs[vid].providing_to == req.veh_id:
+                return vid
+        v_req = snap.obs[req.veh_id].speed
+        for vid in viable:
+            o = snap.obs[vid]
+            if o.lane_pos is None:
+                continue
+            gap = req.current_pos - VEH_LENGTH - o.lane_pos - MIN_GAP
+            if gap < 0.0:
+                continue  # 要求車の真横の車は、下がっても止まった要求車の後ろに隙間を作れない
+            if (o.speed**2 - v_req**2) / (2 * YIELD_DECEL) <= gap:
+                return vid
         return None
 
     @staticmethod

@@ -59,6 +59,7 @@ from v2.constants import (
     MIN_GAP,
     OPPOSITE_ORDER,
     POSITION_ORDER,
+    SIMPLE_PAIR,
     STAGE_HOLD,
     TIME_STEP,
     VEH_LENGTH,
@@ -285,6 +286,9 @@ class Layer2:
             return False
         if message.resolved:
             return False
+        if SIMPLE_PAIR > 0:
+            Layer2._follow_requester(provider, message)
+            return True
         if message.speed < YIELD_MIN_SPEED:
             Layer2._provider_yield(provider, message, now)  # 止まった要求車: _yield_to_stopped
             return True
@@ -297,6 +301,21 @@ class Layer2:
         extra = message.front_short if yield_on_front else 0.0
         Layer2._provider_yield(provider, message, now, extra)
         return True
+
+    @staticmethod
+    def _follow_requester(provider: V2CAV, message: CoopMessage) -> None:
+        """SIMPLE_PAIR の譲り: 提供車は要求車を前の車とみなして追従する（``V2CAV.control_speed`` の追従と同じ式。
+        減速度は YIELD_DECEL まで）。要求車の後ろの隙間が安全車間より広ければ何もしないのと同じで、狭ければ下がる。
+        要求車が止まれば、その後ろで止まる。
+        """
+        if provider.lane_pos is None:
+            return
+        gap = message.lane_pos - VEH_LENGTH - provider.lane_pos - MIN_GAP
+        v, v_req = provider.speed, message.speed
+        safety_gap = max(Safety.net_required(v, v_req), v * FOLLOW_TAU)
+        target = max(0.0, v_req + FOLLOW_GAIN * (gap - safety_gap))
+        provider.yield_for = message.veh_id
+        provider.propose("yield", target, YIELD_DECEL)
 
     @staticmethod
     def _slot_free(
