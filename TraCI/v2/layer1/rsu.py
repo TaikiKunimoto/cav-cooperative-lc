@@ -10,8 +10,8 @@
 - 要求車が止まっている（YIELD_MIN_SPEED 未満）ときは、入る場所の手前で HOLD_DECEL で止まれる最も近い後続を選ぶ
   （それより近い車はそのまま通り過ぎる。最高速度なら約 155 m 手前）。選ばれた車がそこで止まれる速度まで下がり、
   間の車が通り過ぎたところで要求車が入る（Layer2._yield_to_stopped）。
-- 本線へ移る速度まで加速している途中の合流車（``LCRequest.accelerating``）には、まだ提供車を割り当てない
-  （鍵は他の要求車の提供車選びに使う）。
+- 本線へ移る速度まで加速している途中の合流車（``LCRequest.accelerating``）と、次に入る車線の前方に障害物がいる
+  要求車（``LCRequest.blocked``）には、まだ提供車を割り当てない（鍵は他の要求車の提供車選びに使う）。
 """
 
 from typing import TYPE_CHECKING
@@ -53,8 +53,8 @@ class RSU:
             if req.veh_id in claimed:
                 # 既に上位車の提供車として確保済み → 今Tc は自分の提供車を割り当てない（譲歩の伝播）。自力挿入は Layer2 で行う
                 continue
-            if req.accelerating:
-                continue  # 加速の途中の合流車は、まだ隙間を要さない（加速しきってから割り当てる）
+            if req.defers_lane_change:
+                continue  # 加速の途中の合流車・障害物の手前の車は、まだ隙間を要さない（移れるようになってから割り当てる）
             provider = RSU._find_provider(req, key, snap, claimed, request_key)
             if provider is not None:
                 claimed.add(provider)  # 占有印（横取り禁止）
@@ -73,14 +73,14 @@ class RSU:
             - 譲歩の伝播なし … 提供車に確保された要求車にも提供車を割り当てる（displacement なし）
             - 止まった要求車への選び方なし … 常に最近傍（入る場所の手前で止まれるかを見ない）
 
-        障害物（停止車両）だけは除外する（gap を物理的に作れないため。優先度機構とは無関係）。加速の途中の合流車にも
-        割り当てない（合流の速度は車の動きの前提で、優先度機構とは無関係）。
+        障害物（停止車両）だけは除外する（gap を物理的に作れないため。優先度機構とは無関係）。加速の途中の合流車と
+        障害物の手前の要求車にも割り当てない（車の動きの前提で、優先度機構とは無関係）。
         """
         if COOP_YIELD <= 0:
             return []
         assignments: list[Assignment] = []
         for _, req in keyed:
-            if req.accelerating:
+            if req.defers_lane_change:
                 continue
             step = 1 if req.direction == CarAction.CHANGE_LEFT else -1
             members = snap.lane_members.get(f"{snap.mainlane_edge}_{req.current_lane + step}", [])  # 縦位置降順

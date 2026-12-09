@@ -19,6 +19,9 @@
 
 合流ランプから続く車線（加速車線・補助車線）にいて、本線へ移る速度まで加速している途中の要求車
 （``LCRequest.accelerating``）は、車線変更せず対向の順番にも加わらない（Layer1 も提供車を割り当てない）。整列と保持は続ける。
+次に入る車線の前方・締切の手前に障害物がいる要求車（``LCRequest.blocked``）も同じ扱いで、そのうえ整列もしない
+（障害物の後ろに止まった車の隙間に合わせると、自分も止まってしまう）。締切前の保持だけを続け、障害物を越えたあとの
+残りの距離で止まれる速度で近づく。
 
 ほかの車の状態（対向の相手・譲る相手の要求車）は、要求車が毎 step 放送する協調メッセージ（車車間。``v2/comm.py``）で
 知る。届いていなければ、その相手には順番を付けず、譲らない。理想通信（遅延 0・ロス 0）ではメッセージが同じ step に届き、
@@ -160,9 +163,9 @@ class Layer2:
                 continue
             target_lane = Safety.next_lane(req)
             check = Layer2._insertion_check_live(requester.id, requester.speed, target_lane < req.current_lane)
-            # 加速の途中の合流車は入らない（整列のために判定の結果だけ残す）
+            # 加速の途中の合流車・障害物の手前の車は入らない（整列のために判定の結果だけ残す）
             resolved = (
-                not req.accelerating
+                not req.defers_lane_change
                 and check.ok
                 and Layer2._slot_free(committed, target_lane, req.current_pos, requester.speed)
             )
@@ -178,7 +181,7 @@ class Layer2:
 
         if OPPOSITE_ORDER > 0:
             for req in unresolved:
-                if not req.accelerating:
+                if not req.defers_lane_change:
                     Layer2._order_behind_higher(by_id[req.veh_id], req, keys[req.veh_id], comm)
 
         handled: set[str] = set()
@@ -190,10 +193,11 @@ class Layer2:
             handled.add(req.veh_id)
             check = checks[req.veh_id]
             yielding: frozenset[str] = frozenset()  # 自分のために下がる優先度の低い対向の要求車
-            if OPPOSITE_ORDER > 0 and not req.accelerating:
+            if OPPOSITE_ORDER > 0 and not req.defers_lane_change:
                 yielding = Layer2._lower_staying_behind(requester, req, keys[req.veh_id], comm)
-            # 目標レーンのスロットに自分を縦方向で整列させ、挿入成功率を上げる
-            Layer2._requester_align_to_slot(requester, req, check, yielding)
+            # 目標レーンのスロットに自分を縦方向で整列させ、挿入成功率を上げる（障害物の手前の車はしない）
+            if not req.blocked:
+                Layer2._requester_align_to_slot(requester, req, check, yielding)
             if Layer2._hold_pos(req) - req.current_pos <= HOLD_MARGIN:
                 # 締切間近でなお挿入不可: 保持の位置で止まれる速度を上限にして lane-drop 端の急停止を防ぐ（整列は続ける）
                 Layer2._hold_before_deadline(requester, req)
@@ -245,6 +249,7 @@ class Layer2:
             hold_pos=Layer2._hold_pos(req),
             key=key,
             accelerating=req.accelerating,
+            blocked=req.blocked,
             front_ok=check.front_ok,
             rear_ok=check.rear_ok,
             front_short=check.front_short,
@@ -446,10 +451,11 @@ class Layer2:
 
     @staticmethod
     def _is_opposite(req: LCRequest, other: CoopMessage) -> bool:
-        """隣の車線どうしで、互いに相手の今の車線へ移りたい 2 台か（相手は未解決で加速の途中でない要求車）。"""
+        """隣の車線どうしで、互いに相手の今の車線へ移りたい 2 台か（相手は未解決で、加速の途中でも障害物の手前でもない要求車）。"""
         return (
             not other.resolved
             and not other.accelerating
+            and not other.blocked
             and other.veh_id != req.veh_id
             and Safety.next_lane(req) == other.lane
             and other.next_lane == req.current_lane
