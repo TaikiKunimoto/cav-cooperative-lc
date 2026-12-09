@@ -48,6 +48,9 @@ class LCOperation(BaseModel):
     hold_steps: int = 0  # 保持の上限が採用された step 数
     order_steps: int = 0  # 対向の順番の上限が採用された step 数
     min_speed: float | None = None  # 活性化から完了までの最低速度 [m/s]（完了した step は含めない）
+    # 活性化から完了までに速度が YIELD_MIN_SPEED（1 m/s。「譲って止まる」の判定と同じ値）未満だった時間 [s]。
+    # min_speed と同じ窓（活性化済みで未完了の step。完了した step は含めない）を 1 step = TIME_STEP ずつ数える
+    stopped_time: float = 0.0
 
     def is_done(self, lane: int | None, lane_pos: float | None) -> bool:
         """この操作が完了したか。回避は障害物位置を通過したら、本来の目標は target レーン到達で完了。"""

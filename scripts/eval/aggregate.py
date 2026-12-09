@@ -7,6 +7,7 @@
   - out/summary_scenario.csv  … (method, scenario) 別の集計（seed/Q/f を跨いだ平均・SD・件数）
   - out/summary_scenario.md   … 同上の Markdown 表（スライド貼付け用）
   - out/summary_robustness.csv… (method, scenario, Q, f) 別の seed 集計（図2用）
+  - out/summary_requests.csv  … (method, scenario, Q, f) 別の要求個票の集計（seed 通算。t_p50・t_p90・stop_max・stop_over20）
 
 依存: pandas（pyproject に導入済み）。
 """
@@ -17,10 +18,15 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import sys
 
 import pandas as pd
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from request_stats import RequestStats  # noqa: E402
+
 OUT_DIR = SCRIPT_DIR / "out"
 MANIFEST = OUT_DIR / "manifest.json"
 
@@ -51,6 +57,7 @@ METRIC_COLS = {
     "total_generated_vehicles": "generated",
 }
 
+REQUEST_KEYS = ["method", "scenario", "q", "f"]  # 要求個票を集計するときの条件（seed は通算）
 META_KEYS = ["method", "scenario", "env", "q", "f", "seed", "obstacle", "duration_s"]
 
 # 調停の計算時間（TSK-155）の run ごとの要約 `<名前>__arbitration_summary.csv` から拾う列（ヘッダ名 → 出力名）。
@@ -123,8 +130,11 @@ def _is_stale(job: dict) -> bool:
     return _resolve_csv(job) is None
 
 
-def load_long(methods: tuple[str, ...] | None = None) -> tuple[pd.DataFrame, list[dict]]:
-    """manifest から (集計対象の long DataFrame, 除外された run 一覧) を返す。
+def load_long(methods: tuple[str, ...] | None = None) -> tuple[pd.DataFrame, list[dict], pd.DataFrame]:
+    """manifest から (集計対象の long DataFrame, 除外された run 一覧, 要求個票) を返す。
+
+    要求個票は集計対象の run の ``<名前>__requests.csv``（活性化した要求）を run のメタ情報つきで縦に連ねたもの。
+    個票の無い run（非協調・旧出力）は含まれない。
 
     ``methods`` を与えると、その方式（manifest の ``method``）の run だけを集計する。それ以外の方式の run は
     「このスイートの run ではない」として集計・excluded の双方から外す（例: 要素除去の試走 ``v2-none`` が
@@ -132,6 +142,7 @@ def load_long(methods: tuple[str, ...] | None = None) -> tuple[pd.DataFrame, lis
     """
     manifest = json.loads(MANIFEST.read_text())
     rows: list[dict] = []
+    req_frames: list[pd.DataFrame] = []
     excluded: list[dict] = []
     stale = 0
     other_method = 0
@@ -160,12 +171,16 @@ def load_long(methods: tuple[str, ...] | None = None) -> tuple[pd.DataFrame, lis
             row[dst] = _to_float(r.get(src))
         row.update(_arbitration_summary(csv_path))
         rows.append(row)
+        req_path = csv_path.with_name(csv_path.stem + "__requests.csv")
+        if req_path.exists():
+            req_frames.append(RequestStats.read(req_path).assign(**{k: row[k] for k in REQUEST_KEYS}))
     if stale:
         print(f"[aggregate] 旧リポジトリ由来の manifest 遺物 {stale} 件を集計対象外にしました（manifest は非破壊）")
     if other_method:
         print(f"[aggregate] --methods {list(methods or ())} 以外の方式の run {other_method} 件を集計対象外にしました")
     df = pd.DataFrame(rows)
-    return df, excluded
+    reqs = pd.concat(req_frames, ignore_index=True) if req_frames else pd.DataFrame()
+    return df, excluded, reqs
 
 
 def main() -> None:
@@ -174,7 +189,7 @@ def main() -> None:
     args = ap.parse_args()
     if not MANIFEST.exists():
         raise SystemExit(f"manifest が見つかりません: {MANIFEST}（先に run_sweep.py を実行）")
-    df, excluded = load_long(tuple(args.methods) if args.methods else None)
+    df, excluded, reqs = load_long(tuple(args.methods) if args.methods else None)
 
     # 除外 run は「無言で消す」と生存バイアスになる（例: 衝突でクラッシュした run が安全性集計から
     # 消える）ため、必ずファイルに残して件数を目立たせる。
@@ -322,6 +337,13 @@ def main() -> None:
     mlc["achievement_rate"] = (mlc["mlc_completed"] / mlc["mlc_requested"]).round(4)
     for c in ("mlc_requested", "mlc_completed", "mlc_collided", "mlc_incomplete"):
         mlc[c] = mlc[c].astype("Int64")
+    # --- 要求個票の集計（条件ごと・seed 通算）。個票の無い run だけなら書かない ---
+    if not reqs.empty:
+        req_stats = RequestStats.summarize(reqs, REQUEST_KEYS).reset_index().sort_values(REQUEST_KEYS).round(3)
+        req_path = OUT_DIR / "summary_requests.csv"
+        req_stats.to_csv(req_path, index=False)
+        print(f"[aggregate] 要求個票の集計: {req_path}")
+
     mlc_path = OUT_DIR / "summary_mlc.csv"
     mlc.to_csv(mlc_path, index=False)
     print(f"[aggregate] MLC内訳: {mlc_path}")
