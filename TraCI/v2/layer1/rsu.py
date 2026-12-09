@@ -156,31 +156,46 @@ class RSU:
 
     @staticmethod
     def _simple_provider(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
-        """SIMPLE_PAIR の選び方。提供車にするのは要求車の後ろ（後端の minGap より後ろ）にいる車だけ（横の車はしない）。
+        """SIMPLE_PAIR の選び方。前の Tc の提供車が続ける条件を満たせばそのまま続け（要求車が入るまで替えない）、
+        満たさなければ選ぶ条件を満たす最も近い車を選ぶ。``viable`` は縦位置降順（先頭＝最近傍）。
 
-        前の Tc の提供車がまだ後ろにいればそのまま続ける（要求車が入るまで替えない。横まで出たら外す）。いなければ、
-        YIELD_DECEL 以下の減速で要求車の速度まで下がったときに、入るのに要る隙間（``Safety.net_required``。同じ速度
-        どうしの値）が残る最も近い車を選ぶ（要求車が止まっていれば、その後ろで止まれる車）。``viable`` は縦位置降順
-        （先頭＝最近傍）。
+        - 1: 要求車の後ろ（後端の minGap より後ろ）にいる車だけ（横の車はしない）。選ぶのは、YIELD_DECEL 以下の減速で
+          要求車の速度まで下がったときに、入るのに要る隙間（``Safety.net_required``。同じ速度どうしの値）が残る車。
+          続けるのは後ろにいる間。
+        - 2: 選ぶ・続けるとも 1 つの式: 提供車が YIELD_DECEL で止まるまで下がる間（要求車は今の速度のまま）に、要求車の
+          後ろに入るのに要る隙間ができる車（横の車も、要求車が速ければ入る。要求車が止まっていれば 1 と同じ）。
+        - 3: 1 の車に加えて、要求車が YIELD_MIN_SPEED 以上で動いているときは横の車も（続けるのも同じ）。
         """
-
-        def gap_of(o: VehObs) -> float | None:
-            if o.lane_pos is None:
-                return None
-            gap = req.current_pos - VEH_LENGTH - o.lane_pos - MIN_GAP
-            return gap if gap >= 0.0 else None  # 横の車（後ろにいない車）は None
-
-        for vid in viable:
-            if snap.obs[vid].providing_to == req.veh_id and gap_of(snap.obs[vid]) is not None:
-                return vid
         v_req = snap.obs[req.veh_id].speed
-        for vid in viable:
-            o = snap.obs[vid]
+        need = Safety.net_required(v_req, v_req)
+
+        def gap_of(o: VehObs) -> float:
+            assert o.lane_pos is not None
+            return req.current_pos - VEH_LENGTH - o.lane_pos - MIN_GAP  # 負なら横の車
+
+        def selectable(o: VehObs) -> bool:
+            if o.lane_pos is None:
+                return False
             gap = gap_of(o)
-            if gap is None:
-                continue
+            if SIMPLE_PAIR >= 2 and SIMPLE_PAIR < 3:
+                return gap + o.speed * (v_req - o.speed / 2) / YIELD_DECEL >= need
+            if gap < 0.0:
+                return SIMPLE_PAIR >= 3 and v_req >= YIELD_MIN_SPEED
             closing = max(0.0, o.speed - v_req) ** 2 / (2 * YIELD_DECEL)  # 速度を合わせるまでに詰まる距離
-            if gap - closing >= Safety.net_required(v_req, v_req):
+            return gap - closing >= need
+
+        def keepable(o: VehObs) -> bool:
+            if o.lane_pos is None:
+                return False
+            if SIMPLE_PAIR >= 2 and SIMPLE_PAIR < 3:
+                return selectable(o)
+            return gap_of(o) >= 0.0 or (SIMPLE_PAIR >= 3 and v_req >= YIELD_MIN_SPEED)
+
+        for vid in viable:
+            if snap.obs[vid].providing_to == req.veh_id and keepable(snap.obs[vid]):
+                return vid
+        for vid in viable:
+            if selectable(snap.obs[vid]):
                 return vid
         return None
 
