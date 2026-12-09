@@ -304,16 +304,15 @@ class Layer2:
 
     @staticmethod
     def _follow_requester(provider: V2CAV, message: CoopMessage) -> None:
-        """SIMPLE_PAIR の譲り: 提供車は要求車を前の車とみなして追従する（``V2CAV.control_speed`` の追従と同じ式。
-        減速度は YIELD_DECEL まで）。要求車の後ろの隙間が安全車間より広ければ何もしないのと同じで、狭ければ下がる。
-        要求車が止まれば、その後ろで止まる。
+        """SIMPLE_PAIR の譲り: 提供車は要求車の後ろに、入るのに要る隙間（挿入判定と同じ ``Safety.net_required``）を保つ。
+        追従と同じ形の線形則（目標 = 要求車速度 + FOLLOW_GAIN·(隙間 − 要る隙間)）で、減速度は YIELD_DECEL まで。
+        隙間が足りていれば目標は要求車より速く、何もしないのと同じ。要求車が止まれば、その後ろで止まる。
         """
         if provider.lane_pos is None:
             return
         gap = message.lane_pos - VEH_LENGTH - provider.lane_pos - MIN_GAP
         v, v_req = provider.speed, message.speed
-        safety_gap = max(Safety.net_required(v, v_req), v * FOLLOW_TAU)
-        target = max(0.0, v_req + FOLLOW_GAIN * (gap - safety_gap))
+        target = max(0.0, v_req + FOLLOW_GAIN * (gap - Safety.net_required(v, v_req)))
         provider.yield_for = message.veh_id
         provider.propose("yield", target, YIELD_DECEL)
 

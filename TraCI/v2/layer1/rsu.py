@@ -158,8 +158,9 @@ class RSU:
     def _simple_provider(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
         """SIMPLE_PAIR の選び方。前の Tc の提供車がまだ要求車の後ろにいればそのまま続ける（要求車が入るまで替えない）。
 
-        いなければ、要求車の後端の minGap より後ろにいて、要求車の速度まで YIELD_DECEL 以下で下がれる最も近い車を選ぶ
-        （要求車が止まっていれば、そこで止まれる車）。``viable`` は縦位置降順（先頭＝最近傍）。
+        いなければ、要求車の後端の minGap より後ろにいて、YIELD_DECEL 以下の減速で要求車の速度まで下がったときに、入るのに
+        要る隙間（``Safety.net_required``。同じ速度どうしの値）が残る最も近い車を選ぶ（要求車が止まっていれば、その後ろで
+        止まれる車）。``viable`` は縦位置降順（先頭＝最近傍）。
         """
         for vid in viable:
             if snap.obs[vid].providing_to == req.veh_id:
@@ -172,7 +173,8 @@ class RSU:
             gap = req.current_pos - VEH_LENGTH - o.lane_pos - MIN_GAP
             if gap < 0.0:
                 continue  # 要求車の真横の車は、下がっても止まった要求車の後ろに隙間を作れない
-            if (o.speed**2 - v_req**2) / (2 * YIELD_DECEL) <= gap:
+            closing = max(0.0, o.speed - v_req) ** 2 / (2 * YIELD_DECEL)  # 速度を合わせるまでに詰まる距離
+            if gap - closing >= Safety.net_required(v_req, v_req):
                 return vid
         return None
 
