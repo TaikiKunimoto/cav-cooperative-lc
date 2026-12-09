@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """TSK-165: 合流・分流の環境に突発の封鎖（``--obstacle``）を重ねた 7 条件を、提案と v2-noyield-pos の 2 方式で回す。
 
-条件（``lane,pos,time``。時刻はどれも 60 s。位置は区間の始端からの距離）::
+条件（``lane,pos,time``。時刻はどれも 60 s。位置は区間の始端からの距離。区間の終端より先は、その車線が続く
+次の edge の上）::
 
     c1 diverge lane 0・200 m   出口車線
     c2 diverge lane 1・200 m   中央車線
-    c3 merge   lane 1・200 m   合流先の車線
+    c3 merge   lane 1・250 m   合流先の車線（加速車線の終わり 240 m の 10 m 先。後ろの本線の右側の車線の上）
     c4 merge   lane 2・200 m   本線の内側の車線
     c5 weave   lane 0・150 m   補助車線
     c6 weave   lane 1・200 m   補助車線の隣の本線車線
@@ -75,7 +76,7 @@ class Condition:
 CONDITIONS = [
     Condition("c1", "diverge", 0, 200),
     Condition("c2", "diverge", 1, 200),
-    Condition("c3", "merge", 1, 200),
+    Condition("c3", "merge", 1, 250),
     Condition("c4", "merge", 2, 200),
     Condition("c5", "weave", 0, 150),
     Condition("c6", "weave", 1, 200),

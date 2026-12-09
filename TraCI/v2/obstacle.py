@@ -4,17 +4,62 @@
 配置（place）は「位置到達トリガ」: 指定レーンで、OBSTACLE_DECEL で減速すれば pos で止まれる地点に来た最初の車を
 障害物にし、減速させて pos で停車させる（lane も pos も指定どおりに再現する。1 step で止めると直後の車が物理的に止まれない）。
 配置後は escalate で、障害物より後方・同一レーンの through 車に隣レーンへの回避（必須LC）を動的付与する。
+
+位置は本線 edge（区間）の始端からの距離。区間の終端より先（終端で続く次の edge の車線の上）にも置ける
+（``LaneContinuation``）。そのときの回避の締切は区間の終端で、回避操作は停車に向けて減速を始めた時点から付ける
+（区間の後ろでは調停しないため、後ろの車を区間の終端の手前で避けさせる）。
 """
 
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
+import traci
 
+from utils.traci_wrapper import get_lane_length
 from v2.constants import OBSTACLE_DECEL
 from v2.lc_request import LCOperation
 
 if TYPE_CHECKING:
     from v2.v2_cav import V2CAV
+
+
+class LaneContinuation(BaseModel):
+    """本線 edge の 1 車線が終端で続く次の edge の車線（区間の後ろに障害物を置くときに縦位置の座標を延ばす）。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    edge: str
+    lane: int
+    length: float  # 次の edge のその車線の長さ [m]
+    via_edge: str | None = None  # 終端と次の edge のあいだの接続部（交差点の内部の edge）。無ければ None
+    via_length: float = 0.0  # 接続部の長さ [m]
+
+    @classmethod
+    def of(cls, edge: str, lane: int) -> "LaneContinuation | None":
+        """``edge`` の ``lane`` が終端で続く車線。続かなければ None、続き先が 1 つでなければ ValueError。"""
+        links = traci.lane.getLinks(f"{edge}_{lane}")
+        if not links:
+            return None
+        nexts = sorted({(str(link[0]), str(link[4])) for link in links})  # (次の車線, 接続部の車線)
+        if len(nexts) != 1:
+            raise ValueError(f"{edge}_{lane} の続き先が 1 つではありません（受け取り: {nexts}）")
+        next_id, via_id = nexts[0]
+        next_edge, next_index = next_id.rsplit("_", 1)
+        via_edge = via_id.rsplit("_", 1)[0] if via_id else None
+        return cls(
+            edge=next_edge,
+            lane=int(next_index),
+            length=get_lane_length(next_id),
+            via_edge=via_edge,
+            via_length=get_lane_length(via_id) if via_id else 0.0,
+        )
+
+    def offsets(self, section_edge: str, section_length: float) -> dict[str, float]:
+        """edge → その始端の区間の座標（本線 edge の始端からの距離）。"""
+        out = {section_edge: 0.0, self.edge: section_length + self.via_length}
+        if self.via_edge is not None:
+            out[self.via_edge] = section_length
+        return out
 
 
 class Obstacle(BaseModel):
@@ -23,7 +68,7 @@ class Obstacle(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     lane: int  # 障害物を発生させる本線レーン index（0=最下段）
-    pos: float  # 障害物の位置 [m]（mainlane_edge 始端からの距離）
+    pos: float  # 障害物の位置 [m]（mainlane_edge 始端からの距離。終端より先なら続きの edge の上）
     appear_time: (
         float  # 突発時刻 [s]（この時刻以降、指定レーンで pos に止まれる地点に来た最初の車を減速させて障害物化）
     )
@@ -40,9 +85,13 @@ class Obstacle(BaseModel):
         except ValueError as e:
             raise ValueError(f"--obstacle の数値変換に失敗（lane=整数, pos/time=実数）: {spec!r}") from e
 
-    def validate_for(self, mainlane_edge: str, num_lanes: int, mainlane_length: float) -> None:
+    def validate_for(
+        self, mainlane_edge: str, num_lanes: int, mainlane_length: float, cont: LaneContinuation | None = None
+    ) -> None:
         """環境に対してレーンindex・位置の範囲を検証する。範囲外なら受け取った値つきで ValueError を投げる。
 
+        位置は区間の中（0 < pos < mainlane_length）か、レーンが終端で続くなら続きの車線の上
+        （mainlane_length < pos < mainlane_length + 続きの長さ）。
         （メソッド名 validate は pydantic BaseModel の予約と紛れるため validate_for とする）
         """
         if not 0 <= self.lane < num_lanes:
@@ -50,18 +99,47 @@ class Obstacle(BaseModel):
                 f"--obstacle のレーン番号が範囲外です（{mainlane_edge} のレーン数={num_lanes}, "
                 f"指定可能 0..{num_lanes - 1}, 受け取り: {self.lane}）"
             )
-        if not 0.0 < self.pos < mainlane_length:
-            raise ValueError(
-                f"--obstacle の位置が範囲外です（{mainlane_edge} の長さ={mainlane_length}m, "
-                f"指定可能 0..{mainlane_length}, 受け取り: {self.pos}）"
-            )
+        if 0.0 < self.pos < mainlane_length:
+            return
+        end = mainlane_length + cont.via_length + cont.length if cont is not None else mainlane_length
+        if cont is not None and mainlane_length < self.pos < end:
+            return
+        beyond = f"、{mainlane_length}..{end}（{cont.edge}_{cont.lane} まで）" if cont else ""
+        raise ValueError(
+            f"--obstacle の位置が範囲外です（{mainlane_edge} の長さ={mainlane_length}m, "
+            f"指定可能 0..{mainlane_length}{beyond}, 受け取り: {self.pos}）"
+        )
+
+    def beyond(self, mainlane_length: float) -> bool:
+        """区間の終端より先（続きの edge の上）に置く障害物か。"""
+        return self.pos > mainlane_length
+
+    @staticmethod
+    def offsets(edge: str, mainlane_length: float, cont: LaneContinuation | None) -> dict[str, float]:
+        """障害物の位置を測る edge → その始端の区間の座標（区間の中の障害物は本線 edge だけ）。"""
+        return cont.offsets(edge, mainlane_length) if cont is not None else {edge: 0.0}
+
+    @staticmethod
+    def section_pos(veh: "V2CAV", offsets: dict[str, float]) -> float | None:
+        """車の縦位置を区間の座標（本線 edge の始端から。接続部・続きの edge ではその始端の座標を足す）で返す。"""
+        off = offsets.get(veh.road) if veh.road is not None else None
+        if veh.lane_pos is None or off is None:
+            return None
+        return off + veh.lane_pos
 
     @staticmethod
     def stop_distance(speed: float) -> float:
         """OBSTACLE_DECEL で減速して止まるまでの距離 [m]。"""
         return speed**2 / (2 * OBSTACLE_DECEL)
 
-    def place(self, active: "list[V2CAV]", edge: str, watched_id: str | None) -> tuple[str | None, float | None]:
+    def place(
+        self,
+        active: "list[V2CAV]",
+        edge: str,
+        watched_id: str | None,
+        mainlane_length: float = 0.0,
+        cont: LaneContinuation | None = None,
+    ) -> tuple[str | None, float | None]:
         """指定レーンで pos に止まれる地点に来た最初の車を減速させ、pos で停車させて障害物にする（位置到達トリガ）。
 
         2 段階で進む::
@@ -71,19 +149,24 @@ class Obstacle(BaseModel):
             (2) 止まるまで毎 step 減速させ（非協調の車はここで速度を下げる。提案の車は control_speed の候補が
                 同じ減速を入れ、前が詰まっていれば追従の安全側が勝つ）、止まったら停止を固定して配置完了とする。
 
-        回避操作の付与（escalate）は配置完了（停車）から始まる。監視車が手前でレーンを抜けた／退出した場合は選び直す。
-        戻り値: (監視中の車ID, 停止位置)。停車し終えていなければ停止位置は None。
+        回避操作の付与（escalate）は配置完了（停車）から始まる（区間の後ろの障害物は減速の開始から。
+        ``escalation_front``）。監視車が手前でレーンを抜けた／退出した場合は選び直す。監視と減速の開始は区間の中の車
+        だけで、区間の後ろの障害物になる車も区間の中で減速を始める（その後ろの車は区間の中にいる）。
+        戻り値: (監視中の車ID, 停止位置〔区間の座標〕)。停車し終えていなければ停止位置は None。
         """
         by_id = {v.id: v for v in active}
         watched = by_id.get(watched_id) if watched_id is not None else None
 
-        # (2) 停車中: 止まったら配置完了。止まるまでは減速させる
+        offsets = self.offsets(edge, mainlane_length, cont)
+        beyond = cont is not None and self.beyond(mainlane_length)
+        # (2) 停車中: 止まったら配置完了。止まるまでは減速させる。区間の後ろの障害物は、区間の終端を越えて止まったら
+        # 配置完了（前の車に詰まって区間の中で止まったら、前が空くのを待って指定の位置へ進む。V2CAV.control_speed）
         if watched is not None and watched.is_obstacle and watched.obstacle_stop_pos is not None:
-            if watched.speed <= 0.0 and watched.lane_pos is not None:
+            here = self.section_pos(watched, offsets)
+            if watched.speed <= 0.0 and here is not None and (not beyond or here >= mainlane_length):
                 watched.make_obstacle()
-                placed = watched.lane_pos
-                print(f"[obstacle] veh={watched.id} edge={edge} lane={self.lane} pos={placed:.1f}")
-                return watched_id, placed
+                print(f"[obstacle] veh={watched.id} edge={watched.road} lane={watched.lane} pos={here:.1f}")
+                return watched_id, here
             watched.brake_as_obstacle()
             return watched_id, None
 
@@ -98,7 +181,7 @@ class Obstacle(BaseModel):
         # (1) 監視中の車が pos で止まれる地点に来ていたら、障害物にして減速を始める
         if watched is not None and watched.id in in_lane_ids and watched.lane_pos is not None:
             if watched.lane_pos + self.stop_distance(watched.speed) >= self.pos:
-                watched.start_obstacle_stop(self.pos)
+                watched.start_obstacle_stop(self.pos, offsets, creep=beyond)
                 watched.brake_as_obstacle()
                 print(
                     f"[obstacle] veh={watched.id} starts stopping at pos={watched.lane_pos:.1f}"
@@ -114,6 +197,29 @@ class Obstacle(BaseModel):
             lead = max(approaching, key=lambda v: (v.lane_pos or 0.0, -int(v.id)))
             return lead.id, None
         return None, None
+
+    def escalation_front(
+        self,
+        active: "list[V2CAV]",
+        watched_id: str | None,
+        placed_pos: float | None,
+        edge: str,
+        mainlane_length: float,
+        cont: LaneContinuation | None,
+    ) -> float | None:
+        """回避操作を付ける範囲の前端（区間の座標）。None ならまだ付けない。
+
+        区間の中の障害物は、停車し終えてから障害物の位置まで。区間の後ろの障害物は、停車に向けて減速を始めた step から
+        その車の今の位置まで（停車を待つと、後ろの車が回避の締切＝区間の終端を越えて調停の外で止まりうる）。
+        """
+        if placed_pos is not None:
+            return placed_pos
+        if not self.beyond(mainlane_length) or watched_id is None:
+            return None
+        watched = next((v for v in active if v.id == watched_id), None)
+        if watched is None or not watched.is_obstacle:
+            return None
+        return self.section_pos(watched, self.offsets(edge, mainlane_length, cont))
 
     def escalate(
         self,
@@ -133,18 +239,26 @@ class Obstacle(BaseModel):
         through 車が本線へ続かないレーン（出口車線・加速車線）へしか退避できなかったときは、通過後に本線へ戻る操作
         （is_return、締切＝return_deadline＝本線 edge の終端）を併せて付与する（戻る操作が無いと、退避先のレーンが
         消える環境で終端に取り残される）。毎step呼ばれるため、付与済みの車は skip（重複防止）。
+
+        ``obstacle_pos`` は付ける範囲の前端（``escalation_front``）。区間の後ろの障害物（``beyond``）では、回避の締切を
+        区間の終端（return_deadline）にし、操作に ``beyond_section`` を立てる（避ける車線に着いたら達成。
+        ``V2CAV.update_deadline_achievement``）。障害物は 1 run に 1 つなので、回避操作を持つ車は付与済みとみなす。
         """
+        beyond = self.beyond(return_deadline)
+        deadline = return_deadline if beyond else obstacle_pos
         for veh in active:
             if veh.is_obstacle or veh.road != edge or veh.lane != self.lane or veh.lane_pos is None:
                 continue
             if veh.lane_pos >= obstacle_pos:
                 continue  # 障害物より前（先）
-            if any(op.is_avoidance and op.deadline_pos == obstacle_pos for op in veh.operations):
+            if any(op.is_avoidance for op in veh.operations):
                 continue  # この障害物の回避操作は付与済み
             avoid_lane = self._avoid_lane(veh, num_lanes, through_lanes)
             if avoid_lane is None:
                 continue  # 両隣とも範囲外（＝退避先なし）＝待機
-            veh.operations.append(LCOperation(target_lane=avoid_lane, deadline_pos=obstacle_pos, is_avoidance=True))
+            veh.operations.append(
+                LCOperation(target_lane=avoid_lane, deadline_pos=deadline, is_avoidance=True, beyond_section=beyond)
+            )
             has_goal = any(not op.is_avoidance and not op.is_return for op in veh.operations)
             if not has_goal and avoid_lane not in through_lanes and not any(op.is_return for op in veh.operations):
                 back_lane = min(through_lanes, key=lambda lane: (abs(lane - avoid_lane), lane))

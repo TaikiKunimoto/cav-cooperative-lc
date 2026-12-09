@@ -40,6 +40,8 @@ class ObstacleMetrics(BaseModel):
 
     appear_time: float  # 封鎖発生時刻＝集計窓の開始 [s]
     obstacle_lane: int
+    # 指定の位置（区間の座標）。区間の後ろの障害物は停車の前から回避操作が付くので、配置までは回避の完了位置をこれで測る
+    target_pos: float | None = None
 
     placed_pos: float | None = None  # 障害物の実配置位置（place 成功時に設定）
     placed_time: float | None = None
@@ -62,26 +64,33 @@ class ObstacleMetrics(BaseModel):
         self.placed_time = time
 
     def step(self, active: "list[V2CAV]", mainlane_edge: str) -> None:
-        """毎 step、配置済み障害物に対する待ち行列長と回避LC完了位置を観測から更新する。"""
+        """毎 step、配置済み障害物に対する待ち行列長と回避LC完了位置を観測から更新する。
+
+        障害物は 1 run に 1 つなので、回避操作を持つ車はその障害物を避ける車。回避操作は区間の中の障害物では配置の後、
+        区間の後ろの障害物では停車に向けた減速の開始から付く（配置までは残距離を ``target_pos`` で測る）。
+        """
         self.track_mainlane(active, mainlane_edge)
-        if self.placed_pos is None:
+        ref = self.placed_pos if self.placed_pos is not None else self.target_pos
+        if ref is None:
             return
         stopped_pos: list[float] = []  # 封鎖車線上流の停止車の前端位置
         for veh in active:
             if veh.is_obstacle or veh.road != mainlane_edge or veh.lane_pos is None or veh.lane is None:
                 continue
-            has_avoid = any(op.is_avoidance and op.deadline_pos == self.placed_pos for op in veh.operations)
-            if has_avoid:
+            if any(op.is_avoidance for op in veh.operations):
                 self.avoid_ids.add(veh.id)
                 # 封鎖車線を離れた最初の step で「障害物までの残距離」を記録（回避LCの完了位置）
-                if (
-                    veh.id not in self.avoid_leave_remaining
-                    and veh.lane != self.obstacle_lane
-                    and veh.lane_pos < self.placed_pos
-                ):
-                    self.avoid_leave_remaining[veh.id] = self.placed_pos - veh.lane_pos
-            if veh.lane == self.obstacle_lane and veh.lane_pos < self.placed_pos and veh.speed < QUEUE_SPEED_EPS:
+                if veh.id not in self.avoid_leave_remaining and veh.lane != self.obstacle_lane and veh.lane_pos < ref:
+                    self.avoid_leave_remaining[veh.id] = ref - veh.lane_pos
+            if (
+                self.placed_pos is not None
+                and veh.lane == self.obstacle_lane
+                and veh.lane_pos < self.placed_pos
+                and veh.speed < QUEUE_SPEED_EPS
+            ):
                 stopped_pos.append(veh.lane_pos)
+        if self.placed_pos is None:
+            return
         # 障害物から連鎖した停止列の最遠尾端まで（流入端の徐行車など行列と無関係の停止車は数えない）
         tail = self.placed_pos
         for p in sorted(stopped_pos, reverse=True):
