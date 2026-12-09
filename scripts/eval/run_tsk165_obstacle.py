@@ -3,13 +3,13 @@
 
 条件（``lane,pos,time``。時刻はどれも 60 s。位置は区間の始端からの距離）::
 
-    c1 diverge lane 0・700 m   出口車線
-    c2 diverge lane 1・700 m   中央車線
+    c1 diverge lane 0・200 m   出口車線
+    c2 diverge lane 1・200 m   中央車線
     c3 merge   lane 1・200 m   合流先の車線
-    c4 weave   lane 0・150 m   補助車線
-    c5 weave   lane 1・200 m   補助車線の隣の本線車線
-    c6 weave2  lane 1・300 m   下側の補助車線の隣の本線車線
-    c7 merge   lane 2・200 m   本線の内側の車線
+    c4 merge   lane 2・200 m   本線の内側の車線
+    c5 weave   lane 0・150 m   補助車線
+    c6 weave   lane 1・200 m   補助車線の隣の本線車線
+    c7 weave2  lane 1・300 m   下側の補助車線の隣の本線車線
 
 グリッドは run_sweep.py の proposed スイートの 4 環境と同じ（Q1500〜4000 × f0.2・0.4・0.6 × seed1〜5 の 90 run）なので、
 1 条件 1 方式 90 run、全体で 7 × 90 × 2 = 1,260 run。方式は ``v2``（提案）と ``v2-noyield-pos``
@@ -22,7 +22,7 @@ run_sweep.py の Job・run_job・write_manifest を使うが、出力先は ``sc
 
     uv run python scripts/eval/run_tsk165_obstacle.py --smoke --workers 14   # 各条件・各方式 1 run（Q3000・f0.4・seed 1）
     uv run python scripts/eval/run_tsk165_obstacle.py --workers 12           # 1,260 run（済んだ run は飛ばす）
-    uv run python scripts/eval/run_tsk165_obstacle.py --conditions c3,c7 --methods v2 --dry-run
+    uv run python scripts/eval/run_tsk165_obstacle.py --conditions c3,c4 --methods v2 --dry-run
 """
 
 from __future__ import annotations
@@ -73,13 +73,13 @@ class Condition:
 
 
 CONDITIONS = [
-    Condition("c1", "diverge", 0, 700),
-    Condition("c2", "diverge", 1, 700),
+    Condition("c1", "diverge", 0, 200),
+    Condition("c2", "diverge", 1, 200),
     Condition("c3", "merge", 1, 200),
-    Condition("c4", "weave", 0, 150),
-    Condition("c5", "weave", 1, 200),
-    Condition("c6", "weave2", 1, 300),
-    Condition("c7", "merge", 2, 200),
+    Condition("c4", "merge", 2, 200),
+    Condition("c5", "weave", 0, 150),
+    Condition("c6", "weave", 1, 200),
+    Condition("c7", "weave2", 1, 300),
 ]
 # 方式名 → ``--set``（提案は付けない）
 METHODS: dict[str, str | None] = {"v2": None, NOYIELD_METHOD: NOYIELD_SET_SPEC}

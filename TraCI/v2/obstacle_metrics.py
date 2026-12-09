@@ -185,6 +185,7 @@ class ObstacleMetrics(BaseModel):
         立ち戻らない（06）ので、True でも left_mainlane が False なら、着いたあと目標レーンを離れて締切を越えられなかった。
         戻る操作は完了を判定しない（06）ので、戻れたかは left_mainlane で見る。障害物になった車の操作も is_obstacle を
         付けて出す（締切達成の集計には入れない。06）。phase: "exit"=退出時 / "end"=終了時に走行中。
+        ``final_speed`` は最後に観測した速度（phase "end" で、目標レーンを走っている途中の車と止まった車を分ける）。
         """
         had_avoidance = any(op.is_avoidance for op in veh.operations)
         return [
@@ -203,6 +204,7 @@ class ObstacleMetrics(BaseModel):
                 "final_road": veh.road,
                 "final_lane": veh.lane,
                 "final_lane_pos": veh.lane_pos,
+                "final_speed": veh.speed,
             }
             for op in veh.operations
             if not op.is_avoidance and (op.activated or op.is_return)
