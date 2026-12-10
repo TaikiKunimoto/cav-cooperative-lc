@@ -137,6 +137,13 @@ class RSU:
             # 自分の車線を目指す対向の要求車も、鍵が下位なら提供車になる（Layer2 の対向の順番でも自分の後ろへ下がる）
             viable.append(vid)
 
+        if SIMPLE_PAIR >= 6:
+            # 要求車のすぐ後ろ（間に車がいない）の 1 台だけを候補にする。その後ろの車が下がっても、空くのは間の車の
+            # 後ろで要求車の後ろは空かないので選ばない（すぐ後ろの車が取られている・譲れないなら誰も選ばない）
+            behind = next(
+                (vid for vid in members if (p := snap.obs[vid].lane_pos) is not None and p < req.current_pos), None
+            )
+            viable = [behind] if behind is not None and behind in viable else []
         if not viable:
             return None
         if SIMPLE_PAIR > 0:
@@ -175,7 +182,7 @@ class RSU:
         - 2: 選ぶ・続けるとも 1 つの式: 提供車が YIELD_DECEL で止まるまで下がる間（要求車は今の速度のまま）に、要求車の
           後ろに入るのに要る隙間ができる車（横の車も、要求車が速ければ入る。要求車が止まっていれば 1 と同じ）。
         - 3: 1 の車に加えて、要求車が YIELD_MIN_SPEED 以上で動いているときは横の車も（続けるのも同じ）。
-        - 5: 選ぶ・続けるとも 1 つの式: 要求車が保持の位置（締切か前の障害物の手前）で止まって待つとしても、その後ろで YIELD_DECEL で
+        - 5（6 も同じ式。6 は候補がすぐ後ろの 1 台だけ）: 要求車が保持の位置（締切か前の障害物の手前）で止まって待つとしても、その後ろで YIELD_DECEL で
           止まれる車（要求車の速度は使わない。止まって保持している要求車には、その後ろで止まれる車）。
         """
         me = snap.obs[req.veh_id]
