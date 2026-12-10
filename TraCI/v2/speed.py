@@ -26,6 +26,7 @@ class SpeedCandidate:
     target: float
     decel: float
     accel: float = MAX_ACCEL
+    tag: str = ""  # 同じ規則の中の分かれ道の印（RuleTrace の集計用。速度の決め方には使わない）
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.target) or self.target < 0.0:
@@ -40,6 +41,26 @@ class SpeedCandidate:
         lo = speed - self.decel * TIME_STEP
         hi = speed + self.accel * TIME_STEP
         return max(0.0, min(max(self.target, lo), hi))
+
+
+class RuleTrace:
+    """規則の分かれ道・門を通った回数を数える（挙動は変えない。どの規則がどれだけ効いているかの集計用）。
+
+    1 つの run（1 プロセス）の中で数え、終わりに 1 行で出す。"""
+
+    counts: ClassVar[dict[str, int]] = {}
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.counts = {}
+
+    @classmethod
+    def hit(cls, name: str) -> None:
+        cls.counts[name] = cls.counts.get(name, 0) + 1
+
+    @classmethod
+    def summary(cls) -> str:
+        return ", ".join(f"{k}={v}" for k, v in sorted(cls.counts.items()))
 
 
 class SpeedArbiter:

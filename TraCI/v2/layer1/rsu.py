@@ -35,6 +35,7 @@ from v2.layer1.priority import Key, KeyedRequest
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
 from v2.snapshot import Snapshot, VehObs
+from v2.speed import RuleTrace
 
 if TYPE_CHECKING:
     from v2.v2_cav import V2CAV
@@ -63,10 +64,13 @@ class RSU:
         for key, req in keyed:
             if req.veh_id in claimed:
                 # 既に上位車の提供車として確保済み → 今Tc は自分の提供車を割り当てない（譲歩の伝播）。自力挿入は Layer2 で行う
+                RuleTrace.hit("gate:rsu:requester_taken_as_provider")
                 continue
             if req.defers_lane_change:
+                RuleTrace.hit("gate:rsu:defers_lane_change")
                 continue  # 加速の途中の合流車・障害物の手前の車は、まだ隙間を要さない（移れるようになってから割り当てる）
             provider = RSU._find_provider(req, key, snap, claimed, request_key)
+            RuleTrace.hit("gate:rsu:assigned" if provider is not None else "gate:rsu:no_provider")
             if provider is not None:
                 claimed.add(provider)  # 占有印（横取り禁止）
                 assignments.append(Assignment(requester_id=req.veh_id, provider_id=provider))
@@ -129,11 +133,14 @@ class RSU:
             if o.is_obstacle:
                 continue  # 障害物（停止車両）は gap を作れないので提供車にしない
             if o.yield_cooldown_until > snap.sim_time:
+                RuleTrace.hit("gate:rsu:skip_cooldown")
                 continue  # 譲りの時間上限を超えて交代した直後（次の後続に回す）
             if vid in claimed:
+                RuleTrace.hit("gate:rsu:skip_claimed")
                 continue  # 占有印（横取り禁止）
             other_key = request_key.get(vid)
             if other_key is not None and other_key < my_key:
+                RuleTrace.hit("gate:rsu:skip_higher_priority")
                 continue  # 相手が自分より緊急（鍵上位）→ 譲ってもらえない。要求なし車は常に譲れる
             # 自分の車線を目指す対向の要求車も、鍵が下位なら提供車になる（Layer2 の対向の順番でも自分の後ろへ下がる）
             viable.append(vid)
@@ -144,6 +151,8 @@ class RSU:
             behind = next(
                 (vid for vid in members if (p := snap.obs[vid].lane_pos) is not None and p < req.current_pos), None
             )
+            if behind is not None and behind not in viable:
+                RuleTrace.hit("gate:rsu6:behind_not_viable")
             viable = [behind] if behind is not None and behind in viable else []
         if not viable:
             return None
@@ -151,6 +160,7 @@ class RSU:
             return RSU._simple_provider(req, snap, viable)
         # members は縦位置降順なので viable も降順（先頭＝最近傍）
         if snap.obs[req.veh_id].speed >= YIELD_MIN_SPEED:
+            RuleTrace.hit("gate:rsu0:moving_nearest")
             return viable[0]
         if MOTION_MODEL > 0:
             return RSU._provider_for_stopped(req, snap, viable)
@@ -192,11 +202,14 @@ class RSU:
             o = snap.obs[vid]
             if o.yield_for == req.veh_id and o.lane_pos is not None:
                 if o.speed <= Safety.reaction_safe_speed(max(gap_of(o) - floor, 0.0), 0.0):
+                    RuleTrace.hit("gate:rsu0:stopped_keep")
                     return vid
         for vid in viable:
             o = snap.obs[vid]
             if o.lane_pos is not None and gap_of(o) - Safety.yield_stop_distance(o.speed) >= floor:
+                RuleTrace.hit("gate:rsu0:stopped_new")
                 return vid
+        RuleTrace.hit("gate:rsu0:stopped_none")
         return None
 
     @staticmethod
@@ -254,10 +267,13 @@ class RSU:
 
         for vid in viable:
             if snap.obs[vid].providing_to == req.veh_id and keepable(snap.obs[vid]):
+                RuleTrace.hit("gate:rsu6:keep")
                 return vid
         for vid in viable:
             if selectable(snap.obs[vid]):
+                RuleTrace.hit("gate:rsu6:select")
                 return vid
+        RuleTrace.hit("gate:rsu6:not_selectable")
         return None
 
     @staticmethod

@@ -51,7 +51,7 @@ from v2.constants import (
 )
 from v2.layer2.safety import Safety
 from v2.lc_request import LCOperation, LCRequest
-from v2.speed import SpeedArbiter, SpeedCandidate
+from v2.speed import RuleTrace, SpeedArbiter, SpeedCandidate
 
 if TYPE_CHECKING:
     from simulationStatistics.simulation_statistics import SimulationStatistics
@@ -496,9 +496,9 @@ class V2CAV(BaseModel):
         self.speed_candidates.clear()
 
     # --- 縦方向制御（car-following）: 候補を出すだけ。指令は apply_speed_command が 1 回だけ出す ---
-    def propose(self, rule: str, target: float, decel: float, accel: float = MAX_ACCEL) -> None:
-        """この step の速度候補を 1 つ足す（規則名・目標速度・そこへ向かうときに許す減速度／加速度）。"""
-        self.speed_candidates.append(SpeedCandidate(rule=rule, target=target, decel=decel, accel=accel))
+    def propose(self, rule: str, target: float, decel: float, accel: float = MAX_ACCEL, tag: str = "") -> None:
+        """この step の速度候補を 1 つ足す（規則名・目標速度・そこへ向かうときに許す減速度／加速度・分かれ道の印）。"""
+        self.speed_candidates.append(SpeedCandidate(rule=rule, target=target, decel=decel, accel=accel, tag=tag))
 
     def control_speed(self) -> None:
         """前方車両との車間に応じた追従の候補（緊急・臨界・追従・制限速度）を出す。SUMO の安全制御は無効化済み。
@@ -585,6 +585,7 @@ class V2CAV(BaseModel):
             self.speed_rule = None
             return "none"
         next_speed, chosen = SpeedArbiter.choose(self.speed, self.speed_candidates)
+        RuleTrace.hit(f"speed:{chosen.rule}:{chosen.tag}" if chosen.tag else f"speed:{chosen.rule}")
         next_speed = min(next_speed, self.speed + self._accel_cap() * TIME_STEP)
         traci.vehicle.setSpeed(self.id, next_speed)
         self.speed_rule, self.speed_target, self.speed_next = chosen.rule, chosen.target, next_speed

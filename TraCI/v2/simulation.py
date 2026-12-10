@@ -44,7 +44,7 @@ from v2.obstacle import LaneContinuation, Obstacle
 from v2.obstacle_metrics import ObstacleMetrics
 from v2.policy import Policy
 from v2.snapshot import Snapshot
-from v2.speed import SpeedLog
+from v2.speed import RuleTrace, SpeedLog
 from v2.v2_cav import V2CAV
 
 if "SUMO_HOME" in os.environ:
@@ -145,6 +145,7 @@ class V2Simulation(BaseModel):
         req_keys: dict[str, Key] = {}  # 各要求車が自分の要求から計算した調停の鍵（協調メッセージに載せる）
         # 上り・下り・車車間の通信（既定は理想通信＝遅延 0・ロス 0。ns-3 連携では ns-3 の受信で届く）
         comm = CommLayer.from_constants(self.seed) if link is None else CommLayer.external(self.seed)
+        RuleTrace.reset()
         speed_log = SpeedLog.from_env()  # V2_SPEED_LOG=<path> のときだけ全車の速度指令を記録する
         prev_lanes: LanePositions = {}  # 前 step の本線上の (車線, 縦位置)。現実性の検査に使う
         overlap_lc = 0  # 車体が重なる位置への車線変更の数（0 であるべき）
@@ -412,6 +413,7 @@ class V2Simulation(BaseModel):
         print(f"Speed: emergency brake events (decel above |MAX_DECEL|): {self.emergency_brake_total}")
         rule_summary = ", ".join(f"{k}={v}" for k, v in sorted(self.speed_rule_counts.items()))
         print(f"Speed: rule counts (vehicle-steps): {rule_summary}")
+        print(f"Trace: branch and gate counts: {RuleTrace.summary()}")
         if not comm.is_ideal:
             print(f"Comm: {comm.summary_row()}")
         if speed_log is not None:

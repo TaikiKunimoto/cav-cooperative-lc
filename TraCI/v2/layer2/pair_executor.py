@@ -79,6 +79,7 @@ from v2.layer1.rsu import Assignment
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
 from v2.snapshot import Snapshot
+from v2.speed import RuleTrace
 from v2.v2_cav import V2CAV
 
 if "SUMO_HOME" in os.environ:
@@ -281,26 +282,33 @@ class Layer2:
         """
         provider = by_id.get(provider_id)
         if provider is None or provider_id in changed:
+            RuleTrace.hit("gate:yield:no_provider_or_changed")
             return False
         message = comm.coop_from(requester_id, provider_id)
         if message is None:
             comm.yields_no_info += 1
+            RuleTrace.hit("gate:yield:no_message")
             return False
         if message.resolved:
+            RuleTrace.hit("gate:yield:resolved")
             return False
         if SIMPLE_PAIR > 0:
             if SIMPLE_PAIR == 4 and not message.front_ok:
                 return False  # 4: 要求車の前側が足りているときだけ譲る（譲れば入れるときだけ）
+            RuleTrace.hit("gate:yield:simple_follow")
             Layer2._follow_requester(provider, message)
             return True
         if message.speed < YIELD_MIN_SPEED:
+            RuleTrace.hit("gate:yield:requester_below_1mps")
             Layer2._provider_yield(provider, message, now)  # 止まった要求車: _yield_to_stopped
             return True
         yield_on_front = YIELD_ON_FRONT > 0 and not message.front_ok
         if yield_on_front and YIELD_ON_FRONT >= 2:
             yield_on_front = Layer2._front_room_from_rear_slack(provider, message, message.front_short)
         if message.rear_ok and not yield_on_front:
+            RuleTrace.hit("gate:yield:rear_ok_no_front_yield")
             return False
+        RuleTrace.hit("gate:yield:rear_short" if not message.rear_ok else "gate:yield:front_short_with_slack")
         # 前側の不足でも譲るときは、要求車が前の車の後ろへ下がる分（前側の不足量）だけ広く空ける
         extra = message.front_short if yield_on_front else 0.0
         Layer2._provider_yield(provider, message, now, extra)
@@ -319,7 +327,7 @@ class Layer2:
         provider.yield_for = message.veh_id
         if MOTION_MODEL > 0:
             # 車線変更車両を前の車とみなし、入れる車間より広い車間（時間車頭・快適な減速）を保つ
-            provider.propose("yield", Safety.make_room_speed(gap, v_req), COMFORT_DECEL)
+            provider.propose("yield", Safety.make_room_speed(gap, v_req), COMFORT_DECEL, tag="simple_follow")
             return
         target = max(0.0, v_req + FOLLOW_GAIN * (gap - Safety.net_required(v, v_req) - YIELD_GAP_MARGIN))
         provider.propose("yield", target, YIELD_DECEL)
@@ -548,8 +556,10 @@ class Layer2:
                 # 保持の位置で止まった高い車を前の車とみなし、協調車両の譲りと同じ式で下がる（止まると入れる車間が残る）。
                 # 止まれることは can_stop で確かめてあるので、足りなければ最大減速で slot の手前に止まる候補も出す
                 high_rear_gap = high_hold - VEH_LENGTH - MIN_GAP - low_pos
-                low.propose("order", Safety.make_room_speed(high_rear_gap, 0.0), COMFORT_DECEL)
-                low.propose("order", Safety.reaction_safe_speed(slot - low_pos, 0.0), abs(MAX_DECEL))
+                low.propose("order", Safety.make_room_speed(high_rear_gap, 0.0), COMFORT_DECEL, tag="reserved_comfort")
+                low.propose(
+                    "order", Safety.reaction_safe_speed(slot - low_pos, 0.0), abs(MAX_DECEL), tag="reserved_safe"
+                )
             else:
                 low.propose("order", math.sqrt(2 * HOLD_DECEL * max(slot - low_pos, 0.0)), abs(MAX_DECEL))
         front_gap = (low_pos - VEH_LENGTH) - high_pos - MIN_GAP  # 高い車の前端から低い車の後端まで（minGap 控除済み）
@@ -561,7 +571,7 @@ class Layer2:
             return reserved
         if rear_gap >= 0.0 and MOTION_MODEL > 0:
             # 高い車を前の車とみなし、入れる車間より広い車間へ下がる（協調車両の譲りと同じ）
-            low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL)
+            low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL, tag="behind")
         elif rear_gap >= 0.0:
             target = max(0.0, high.speed + FOLLOW_GAIN * (rear_gap - need))
             room = rear_gap - 2 * LC_SAFETY_MARGIN  # 止まり切ったときに残す車間（挿入判定の 0.5 m ＋ 余裕 0.5 m）
@@ -573,16 +583,18 @@ class Layer2:
             low.propose("order", min(target, high.speed), decel)
         elif high.speed >= YIELD_MIN_SPEED:
             if MOTION_MODEL > 0:  # 横に重なっていても同じ式（車間が負の分だけ高い車より遅い目標になる）
-                low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL)
+                low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL, tag="overlap_moving")
             else:
                 low.propose("order", max(high.speed - YIELD_DELTA, 0.0), YIELD_DECEL)
         elif low_pos > high_pos:
+            RuleTrace.hit("gate:order:high_stopped_low_ahead")
             if MOTION_MODEL == 0:  # MOTION_MODEL では何も出さない（ふだんの追従で前へ出る）
                 low.propose("order", low.speed + ALIGN_DELTA, ALIGN_DECEL)
         elif not can_stop and Layer2._hold_pos(low_req) - high_pos >= clearance:
+            RuleTrace.hit("gate:order:pass_through")
             return False  # 止まった高い車の入る場所の手前で止まれず、自分はその先で止まる: 通り過ぎる
         else:
-            low.propose("order", 0.0, abs(MAX_DECEL))
+            low.propose("order", 0.0, abs(MAX_DECEL), tag="stop_here")
         return True
 
     # --- 提供車の協調減速 ---
@@ -615,6 +627,7 @@ class Layer2:
             p.yield_for = r.id
             p.yield_time = 0.0
         if p.yield_time >= YIELD_MAX_DURATION:
+            RuleTrace.hit("gate:yield:5s_cap_handover")
             p.yield_cooldown_until = now + YIELD_COOLDOWN  # 交代: 次の Tc から別の後続が提供車になる
             p.yield_for = None
             p.yield_time = 0.0
@@ -622,11 +635,12 @@ class Layer2:
         # 控除済みギャップ（要求車後端 − 提供車前端 − minGap。snapshot の縦位置は前端基準）
         current_net = (r.lane_pos - VEH_LENGTH - p.lane_pos) - MIN_GAP
         if current_net >= Safety.net_required(p.speed, r.speed) + extra:
+            RuleTrace.hit("gate:yield:own_gap_enough")
             return  # 自分との隙間は足りている（extra: 要求車が前側の不足で後ろへ下がる分）
         p.yield_time += TIME_STEP
         if MOTION_MODEL > 0:
             # 要求車（前側の不足で下がる分 extra だけ後ろにいるとみなす）を前の車とみなし、入れる車間より広い車間へ下がる
-            p.propose("yield", Safety.make_room_speed(current_net - extra, r.speed), COMFORT_DECEL)
+            p.propose("yield", Safety.make_room_speed(current_net - extra, r.speed), COMFORT_DECEL, tag="moving")
             return
         target = max(r.speed - YIELD_DELTA, YIELD_MIN_RATIO * r.speed, 0.0)
         p.propose("yield", target, YIELD_DECEL)
@@ -648,11 +662,12 @@ class Layer2:
             gap = requester.lane_pos - VEH_LENGTH - MIN_GAP - provider.lane_pos
             if provider.yield_for != requester.id:
                 if gap - Safety.yield_stop_distance(provider.speed) < Safety.net_required(0.0, 0.0):
+                    RuleTrace.hit("gate:yield:stopped_cannot_stop_pass")
                     return
                 provider.yield_for = requester.id
                 provider.yield_time = 0.0
-            provider.propose("yield", Safety.make_room_speed(gap, 0.0), COMFORT_DECEL)
-            provider.propose("yield", Safety.reaction_safe_speed(gap, 0.0), abs(MAX_DECEL))
+            provider.propose("yield", Safety.make_room_speed(gap, 0.0), COMFORT_DECEL, tag="stopped_comfort")
+            provider.propose("yield", Safety.reaction_safe_speed(gap, 0.0), abs(MAX_DECEL), tag="stopped_safe")
             return
         v_cap = Safety.stop_speed(Safety.stop_pos_behind(requester.lane_pos) - provider.lane_pos)
         if provider.yield_for != requester.id:
@@ -676,17 +691,21 @@ class Layer2:
         current_net = (requester.lane_pos - VEH_LENGTH - provider.lane_pos) - MIN_GAP
         need = Safety.net_required(provider.speed, requester.speed) + front_short - current_net
         if need <= 0:
+            RuleTrace.hit("gate:front_slack:already_enough")
             return True  # 既に足りている（_provider_yield は何もしない）
         lookback = Safety.leader_lookahead() if MOTION_MODEL > 0 else FRONT_YIELD_LOOKBACK
         follower = traci.vehicle.getFollower(provider.id, lookback)
         if not follower or not follower[0]:
+            RuleTrace.hit("gate:front_slack:no_follower")
             return True
         follower_id, gap = follower
         v_f = get_veh_speed(follower_id)
         if MOTION_MODEL > 0:
             # 後ろの車がふだんの車間で付いてくるとき、下げ始める車間（control_speed の follow と同じ式）を超える分が余裕
             safety_gap = max(Safety.follow_gap(v_f, provider.speed), Safety.net_required(v_f, provider.speed))
-            return bool(gap - safety_gap >= need)
+            ok = bool(gap - safety_gap >= need)
+            RuleTrace.hit("gate:front_slack:slack_ok" if ok else "gate:front_slack:slack_short")
+            return ok
         # control_speed と同じ安全車間（minGap 控除済みの車間に対する値）
         safety_gap = max(Safety.net_required(v_f, provider.speed), v_f * FOLLOW_TAU)
         return bool(gap - safety_gap >= need)
@@ -707,12 +726,12 @@ class Layer2:
             Layer2._hold_pos(req) - req.current_pos
         )  # 保持の位置までの残距離（要求は road==mainlane の同一フレームで生成）
         if remaining <= 0:
-            requester.propose("hold", 0.0, abs(MAX_DECEL))
+            requester.propose("hold", 0.0, abs(MAX_DECEL), tag="past_hold_pos")
             return
         if MOTION_MODEL > 0:
             # 保持の位置を止まった前の車とみなす（ふだんの車間で近づき、足りなければ安全に要る速度まで下げる）
-            requester.propose("hold", Safety.comfort_speed(remaining, 0.0), COMFORT_DECEL)
-            requester.propose("hold", Safety.reaction_safe_speed(remaining, 0.0), abs(MAX_DECEL))
+            requester.propose("hold", Safety.comfort_speed(remaining, 0.0), COMFORT_DECEL, tag="comfort")
+            requester.propose("hold", Safety.reaction_safe_speed(remaining, 0.0), abs(MAX_DECEL), tag="safe")
             return
         v_hold = math.sqrt(2 * HOLD_DECEL * remaining)
         requester.propose("hold", v_hold, abs(MAX_DECEL))
@@ -748,7 +767,7 @@ class Layer2:
             if not check.front_ok:
                 for nid, dist, v in fronts:
                     if nid not in yielding and dist < Safety.net_required(requester.speed, v):
-                        requester.propose("align", Safety.make_room_speed(dist, v), COMFORT_DECEL)
+                        requester.propose("align", Safety.make_room_speed(dist, v), COMFORT_DECEL, tag="front")
             return
         if not check.front_ok:
             blocking = [
