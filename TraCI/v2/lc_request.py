@@ -19,6 +19,7 @@ from status.status import CarAction
 from v2.constants import (
     ACTIVATION_MARGIN,
     COMFORT_DECEL,
+    HOLD_BEHIND_OBSTACLE,
     HOLD_DECEL,
     HOLD_END_MARGIN,
     MAX_ACCEL,
@@ -26,7 +27,10 @@ from v2.constants import (
     MOTION_MODEL,
     TIME_HEADWAY,
     OBSTACLE_BLOCK,
+    MIN_GAP,
     R,
+    STAGE_HOLD,
+    VEH_LENGTH,
 )
 from v2.snapshot import Snapshot, VehObs
 
@@ -105,11 +109,22 @@ class LCRequest(BaseModel):
     accelerating: bool = False
     # 次に入る車線の前方・締切の手前に障害物がいる（障害物を越えるまで車線を移らない。blocked_by_obstacle）
     blocked: bool = False
+    # 自分の車線の前にいる障害物の後端の minGap 手前（前端がそこより先へは行けない）。障害物が無ければ None
+    obstacle_end: float | None = None
 
     @property
     def defers_lane_change(self) -> bool:
         """今は車線を移らない要求か（加速の途中か、障害物の手前）。提供車の割当・車線変更・対向の順番から外す。"""
         return self.accelerating or self.blocked
+
+    @property
+    def end_pos(self) -> float:
+        """前端が行ける最後の位置: 締切（STAGE_HOLD のときは次の 1 段の締切）か、自分の車線の前の障害物の後端の
+        minGap 手前（HOLD_BEHIND_OBSTACLE のとき）の近い方。保持の位置はこの HOLD_END_MARGIN 手前。"""
+        end = self.stage_deadline if STAGE_HOLD > 0 else self.deadline_pos
+        if HOLD_BEHIND_OBSTACLE > 0 and self.obstacle_end is not None:
+            end = min(end, self.obstacle_end)
+        return end
 
     @property
     def stage_deadline(self) -> float:
@@ -213,6 +228,9 @@ class LCRequest(BaseModel):
                 continue
             if cls.blocked_by_obstacle(req, obstacles):
                 req = req.model_copy(update={"blocked": True})
+            ahead = [p for p in obstacles.get(req.current_lane, []) if p > req.current_pos]
+            if ahead:
+                req = req.model_copy(update={"obstacle_end": min(ahead) - VEH_LENGTH - MIN_GAP})
             if req.current_lane in ramp_lanes and cls.accelerating_to_merge(req, o.speed, snap):
                 req = req.model_copy(update={"accelerating": True})
             requests.append(req)
