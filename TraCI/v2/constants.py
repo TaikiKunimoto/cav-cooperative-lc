@@ -159,6 +159,6 @@ V2V_TTL: float = 0.5  # [s] 車が届いた協調メッセージを使い続け�
 # 送信の大きさで，無線の資源の使い方（何サブチャネル要るか）に効く。
 COSIM_MAX_DELAY: float = 1.0  # [s] これより遅れて届いた受信は使わない（ns-3 側の maxLatencyMs と揃える）
 UL_MSG_BYTES: int = 300  # 状態報告の大きさ [byte]（CAM 相当）
-DL_MSG_BYTES: int = 100  # 割当表の固定部分の大きさ [byte]
+DL_MSG_BYTES: int = 300  # 割当表の固定部分の大きさ [byte]（署名・証明書込み。状態報告にそろえる）
 DL_ENTRY_BYTES: int = 30  # 割当表の 1 組あたりの大きさ [byte]
 V2V_MSG_BYTES: int = 400  # 協調メッセージの大きさ [byte]（MCM 相当）
