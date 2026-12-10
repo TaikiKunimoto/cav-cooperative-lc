@@ -19,7 +19,17 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction, CarStatus
-from v2.constants import COOP_YIELD, MAX_DECEL, MIN_GAP, SIMPLE_PAIR, VEH_LENGTH, YIELD_DECEL, YIELD_MIN_SPEED
+from v2.constants import (
+    COOP_YIELD,
+    HOLD_END_MARGIN,
+    MAX_DECEL,
+    MIN_GAP,
+    SIMPLE_PAIR,
+    STAGE_HOLD,
+    VEH_LENGTH,
+    YIELD_DECEL,
+    YIELD_MIN_SPEED,
+)
 from v2.layer1.priority import Key, KeyedRequest
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
@@ -165,9 +175,12 @@ class RSU:
         - 2: 選ぶ・続けるとも 1 つの式: 提供車が YIELD_DECEL で止まるまで下がる間（要求車は今の速度のまま）に、要求車の
           後ろに入るのに要る隙間ができる車（横の車も、要求車が速ければ入る。要求車が止まっていれば 1 と同じ）。
         - 3: 1 の車に加えて、要求車が YIELD_MIN_SPEED 以上で動いているときは横の車も（続けるのも同じ）。
+        - 5: 選ぶ・続けるとも 1 つの式: 要求車が保持の位置（締切の手前）で止まって待つとしても、その後ろで YIELD_DECEL で
+          止まれる車（要求車の速度は使わない。止まって保持している要求車には、その後ろで止まれる車）。
         """
         v_req = snap.obs[req.veh_id].speed
         need = Safety.net_required(v_req, v_req)
+        hold = (req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos) - HOLD_END_MARGIN
 
         def gap_of(o: VehObs) -> float:
             assert o.lane_pos is not None
@@ -176,6 +189,9 @@ class RSU:
         def selectable(o: VehObs) -> bool:
             if o.lane_pos is None:
                 return False
+            if SIMPLE_PAIR >= 5:
+                room = hold - VEH_LENGTH - MIN_GAP - o.lane_pos  # 要求車が保持の位置で止まったときの後ろの車間
+                return room - o.speed**2 / (2 * YIELD_DECEL) >= Safety.net_required(0.0, 0.0)
             gap = gap_of(o)
             if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
                 return gap + o.speed * (v_req - o.speed / 2) / YIELD_DECEL >= need
@@ -187,7 +203,7 @@ class RSU:
         def keepable(o: VehObs) -> bool:
             if o.lane_pos is None:
                 return False
-            if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
+            if SIMPLE_PAIR in (2, 4) or SIMPLE_PAIR >= 5:  # 選ぶのと同じ 1 つの式
                 return selectable(o)
             return gap_of(o) >= 0.0 or (SIMPLE_PAIR >= 3 and v_req >= YIELD_MIN_SPEED)
 
