@@ -1,0 +1,96 @@
+diff --git a/src/lte/model/lte-rlc-um.cc b/src/lte/model/lte-rlc-um.cc
+index a2bd362..5b0dfff 100644
+--- a/src/lte/model/lte-rlc-um.cc
++++ b/src/lte/model/lte-rlc-um.cc
+@@ -27,6 +27,8 @@
+ #include "ns3/log.h"
+ #include "ns3/simulator.h"
+ 
++#include <iostream>
++
+ namespace ns3
+ {
+ 
+@@ -34,6 +36,24 @@ NS_LOG_COMPONENT_DEFINE("LteRlcUm");
+ 
+ NS_OBJECT_ENSURE_REGISTERED(LteRlcUm);
+ 
++namespace
++{
++// v2 co-simulation: NR sidelink receivers resynchronised after a gap (NrSlRxResyncGap); printed at exit
++struct NrSlRxResyncs
++{
++    uint64_t count = 0;
++
++    ~NrSlRxResyncs()
++    {
++        if (count > 0)
++        {
++            std::cerr << "LteRlcUm: " << count
++                      << " NR sidelink receptions resynchronised after a gap" << std::endl;
++        }
++    }
++} g_nrSlRxResyncs;
++} // namespace
++
+ LteRlcUm::LteRlcUm()
+     : m_maxTxBufferSize(10 * 1024),
+       m_txBufferSize(0),
+@@ -90,7 +110,14 @@ LteRlcUm::GetTypeId()
+                           "timer value, otherwise it will be used this value.",
+                           UintegerValue(0),
+                           MakeUintegerAccessor(&LteRlcUm::m_discardTimerMs),
+-                          MakeUintegerChecker<uint32_t>());
++                          MakeUintegerChecker<uint32_t>())
++            .AddAttribute("NrSlRxResyncGap",
++                          "NR sidelink reception: if no PDU was received for longer than this, the next "
++                          "PDU is handled as the first one (the receiving state is reset and synchronised "
++                          "to its SN). Zero disables it.",
++                          TimeValue(Seconds(0)),
++                          MakeTimeAccessor(&LteRlcUm::m_nrSlRxResyncGap),
++                          MakeTimeChecker());
+     return tid;
+ }
+ 
+@@ -1706,6 +1733,28 @@ LteRlcUm::DoReceiveNrSlRlcPdu(NrSlMacSapUser::NrSlReceiveRlcPduParameters rxPduP
+     NS_ABORT_MSG_IF(rxPduParams.dstL2Id != 0 && m_channelType != LteRlc::STCH,
+                     "The logical channel type should be set to STCH to receive Sidelink pdu");
+ 
++    // v2 co-simulation: a receiver that has not heard this sender for a long time (e.g. an ns-3 node
++    // that was parked and is reused for a new vehicle) resynchronises like a new receiver. Otherwise
++    // its stale window can make it discard the sender's PDUs as already received until the SN catches
++    // up (up to UM_Window_Size PDUs).
++    if (this->m_channelType == LteRlc::STCH && this->m_firstPduRxed &&
++        m_nrSlRxResyncGap.IsStrictlyPositive() &&
++        Simulator::Now() - m_lastNrSlRxTime > m_nrSlRxResyncGap)
++    {
++        m_reorderingTimer.Cancel();
++        m_rxBuffer.clear();
++        m_reasBuffer.clear();
++        m_sdusBuffer.clear();
++        m_keepS0 = nullptr;
++        m_reassemblingState = WAITING_S0_FULL;
++        m_vrUr = SequenceNumber10(0);
++        m_vrUx = SequenceNumber10(0);
++        m_vrUh = SequenceNumber10(0);
++        this->m_firstPduRxed = false;
++        ++g_nrSlRxResyncs.count;
++    }
++    m_lastNrSlRxTime = Simulator::Now();
++
+     // 7.1 State variables
+     if (this->m_channelType == LteRlc::STCH && !this->m_firstPduRxed)
+     {
+diff --git a/src/lte/model/lte-rlc-um.h b/src/lte/model/lte-rlc-um.h
+index 33b04cc..10c5f2c 100644
+--- a/src/lte/model/lte-rlc-um.h
++++ b/src/lte/model/lte-rlc-um.h
+@@ -173,6 +173,8 @@ class LteRlcUm : public LteRlc
+      */
+     SequenceNumber10 m_expectedSeqNumber;
+     bool m_firstPduRxed; ///< Indicates if the first PDU has already been received.
++    Time m_nrSlRxResyncGap; ///< NR SL: resynchronise to the sender after this long without receptions (0: never)
++    Time m_lastNrSlRxTime;  ///< NR SL: time of the last received PDU
+ 
+     // NR Sidelink
+   protected:
