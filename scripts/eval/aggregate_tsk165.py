@@ -11,6 +11,8 @@ run ごとに本体の CSV（末尾 1 行）、``__obstacle_summary.csv``、``__
     max_queue_m        封鎖車線の上流の最大待ち行列長 [m]
     reversals / occupied / pass_through   3 s 以内に元の車線へ戻った回数・車体が重なる車線変更・すり抜け
     lane_end           SUMO が車線の端で止めた車（台数）
+    stop_max / stop_over20   要求（活性化したもの）が活性化から完了までに 1 m/s 未満だった時間の最大 [s] と、20 s を超えた数
+    t_p50 / t_p90      締切内に完了した要求の、活性化から完了までの時間の中央値・90%点 [s]（条件の表だけ）
 
 ``passages_close`` は流入締切までの台数なので、入れなかった車の数（``canceled``）と並べて読む。
 ``throughput_post`` だけでは、入れなかった車が多い方式ほど窓が短くなって高く出る。
@@ -42,10 +44,11 @@ import pandas as pd
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from request_stats import STOP_OVER_S, RequestStats  # noqa: E402
 from run_tsk165_obstacle import CONDITIONS, METHODS, OUT_DIR  # noqa: E402
 
 PASSAGE_BIN_S = 30.0  # v2/obstacle_metrics.py の PASSAGE_BIN_S と同じ
-CONDITION_LABELS = {c.scenario: (c.cid, "①②③④⑤⑥⑦"[i]) for i, c in enumerate(CONDITIONS)}
+CONDITION_LABELS = {c.scenario: (c.cid, c.cid.upper()) for c in CONDITIONS}  # 表の番号は C1〜C7
 METHOD_LABELS = {"v2": "提案", "v2-noyield-pos": "協調減速なし"}
 NAME_RE = re.compile(
     r"^(?P<method>v2(?:-[a-z0-9-]+)?)__(?P<scenario>[A-Za-z0-9_]+?)__Q(?P<q>\d+)__f(?P<f>[0-9.]+)__s(?P<seed>\d+)"
@@ -68,6 +71,7 @@ SUM_COLS = [
     "occupied",
     "pass_through",
     "lane_end",
+    "stop_over20",
 ]
 MEAN_COLS = ["throughput_post", "max_queue_m", "avg_speed", "avg_travel_time"]
 
@@ -98,6 +102,8 @@ class Tsk165Run:
     occupied: int
     pass_through: int
     lane_end: int
+    stop_max: float
+    stop_over20: int
 
     @classmethod
     def load(cls, main_csv: Path, log_dir: Path) -> Tsk165Run:
@@ -116,6 +122,7 @@ class Tsk165Run:
         summary = cls._last_row(Path(f"{stem}__obstacle_summary.csv"))
         close = float(main["simulation_time"])
         occupied, pass_through, reversals, lane_end = cls._log_counts(log_dir / f"{stem.name}.log")
+        stopped = RequestStats.read(Path(f"{stem}__requests.csv"))["stopped_time"]
         return cls(
             cid=cid,
             label=label,
@@ -141,6 +148,8 @@ class Tsk165Run:
             occupied=occupied,
             pass_through=pass_through,
             lane_end=lane_end,
+            stop_max=float(stopped.max()) if stopped.notna().any() else float("nan"),
+            stop_over20=int((stopped > STOP_OVER_S).sum()),
         )
 
     @staticmethod
@@ -179,6 +188,18 @@ class Tsk165Summary:
     """run の表から、条件 × 方式（× Q）の表を作る。"""
 
     @staticmethod
+    def requests(raw_dir: Path) -> pd.DataFrame:
+        """全 run の要求の個票（活性化したもの）を、条件・方式・Q をつけて縦に連ねる。"""
+        frames = []
+        for p in sorted(p for p in raw_dir.glob("*__obs*.csv") if NAME_RE.match(p.name)):
+            m = NAME_RE.match(p.name)
+            assert m is not None
+            cid, label = CONDITION_LABELS[m["scenario"]]
+            reqs = RequestStats.read(p.with_name(p.stem + "__requests.csv"))
+            frames.append(reqs.assign(cid=cid, label=label, scenario=m["scenario"], method=m["method"], q=int(m["q"])))
+        return pd.concat(frames, ignore_index=True)
+
+    @staticmethod
     def collect(raw_dir: Path, log_dir: Path) -> pd.DataFrame:
         files = sorted(p for p in raw_dir.glob("*__obs*.csv") if NAME_RE.match(p.name))
         if not files:
@@ -190,13 +211,15 @@ class Tsk165Summary:
         return df.sort_values(["cid", "method", "q", "f", "seed"]).reset_index(drop=True)
 
     @staticmethod
-    def summarize(runs: pd.DataFrame, by: list[str]) -> pd.DataFrame:
+    def summarize(runs: pd.DataFrame, by: list[str], reqs: pd.DataFrame) -> pd.DataFrame:
         g = runs.groupby(by, sort=True)
         out = g[SUM_COLS].sum()
         out.insert(0, "runs", g.size())
         for col in MEAN_COLS:
             out[f"{col}_mean"] = g[col].mean().round(2)
         out["max_queue_m_max"] = g["max_queue_m"].max()
+        out["stop_max"] = g["stop_max"].max()
+        out = out.join(RequestStats.summarize(reqs, by)[["t_p50", "t_p90"]].round(2), how="left")
         out["mlc_rate"] = (out["mlc_completed"] / out["mlc_total"]).round(4)
         out["avoid_rate"] = (out["avoid_completed"] / out["avoid_total"]).round(4)
         return out.reset_index()
@@ -217,6 +240,8 @@ class Tsk165Summary:
             ("平均旅行時間", lambda r: f"{r['avg_travel_time_mean']:.1f}"),
             ("往復・重なり・すり抜け", lambda r: f"{r['reversals']}・{r['occupied']}・{r['pass_through']}"),
             ("端の停止", lambda r: f"{r['lane_end']}"),
+            ("1 m/s 未満の最長・20 s 超", lambda r: f"{r['stop_max']:.1f}・{r['stop_over20']}"),
+            ("完了までの時間 p50・p90", lambda r: f"{r['t_p50']:.1f}・{r['t_p90']:.1f}"),
         ]
         lines = ["| " + " | ".join(c for c, _ in cols) + " |", "|" + "---|" * len(cols)]
         for _, row in table.iterrows():
@@ -233,12 +258,13 @@ def main() -> None:
     log_dir = args.logs or args.raw.parent / "logs"
 
     runs = Tsk165Summary.collect(args.raw, log_dir)
+    reqs = Tsk165Summary.requests(args.raw)
     args.out.mkdir(parents=True, exist_ok=True)
     runs.to_csv(args.out / "runs.csv", index=False)
-    Tsk165Summary.summarize(runs, ["cid", "label", "scenario", "method", "q"]).to_csv(
+    Tsk165Summary.summarize(runs, ["cid", "label", "scenario", "method", "q"], reqs).to_csv(
         args.out / "by_q.csv", index=False
     )
-    by_cond = Tsk165Summary.summarize(runs, ["cid", "label", "scenario", "method"])
+    by_cond = Tsk165Summary.summarize(runs, ["cid", "label", "scenario", "method"], reqs)
     by_cond.to_csv(args.out / "by_condition.csv", index=False)
     (args.out / "by_condition.md").write_text(Tsk165Summary.markdown(by_cond))
     print(f"runs={len(runs)} → {args.out}")
