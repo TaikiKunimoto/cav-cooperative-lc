@@ -25,6 +25,7 @@ from v2.constants import (
     MERGE_SPEED,
     MOTION_MODEL,
     TIME_HEADWAY,
+    OBSTACLE_BLOCK,
     R,
 )
 from v2.snapshot import Snapshot, VehObs
@@ -234,5 +235,7 @@ class LCRequest(BaseModel):
         障害物を越えれば、障害物から締切までのあいだで入る。障害物が締切より先なら妨げにならない。
         要求は出したままにする（``blocked``）。締切前の保持が働き、障害物を越えたあとの残りの距離で止まれる速度で近づく。
         """
+        if OBSTACLE_BLOCK >= 2 and req.remaining_k > 1:
+            return False  # 途中の車線へは入ってよい（入ったあとは回避の操作で封鎖の手前で目的地の側へ抜ける）
         next_lane = req.current_lane + (1 if req.direction == CarAction.CHANGE_LEFT else -1)
         return any(req.current_pos < p < req.deadline_pos for p in obstacles.get(next_lane, []))
