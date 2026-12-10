@@ -97,10 +97,19 @@ def pick(values: str | None, allowed: list[str], what: str) -> list[str]:
     return chosen
 
 
-def build_jobs(smoke: bool, cids: list[str], methods: list[str]) -> list[SetJob]:
-    """条件 × 方式 × グリッドのジョブを作る。時間のかかる diverge が先に始まるよう、条件の順に並べる。"""
-    qs = [SMOKE_Q] if smoke else rs.Q_FULL
-    fs = [SMOKE_F] if smoke else rs.F_FULL
+def build_jobs(
+    smoke: bool,
+    cids: list[str],
+    methods: list[str],
+    qs_pick: list[int] | None = None,
+    fs_pick: list[float] | None = None,
+) -> list[SetJob]:
+    """条件 × 方式 × グリッドのジョブを作る。時間のかかる diverge が先に始まるよう、条件の順に並べる。
+
+    ``qs_pick`` / ``fs_pick`` を渡すと、流入量・必須車線変更の比率をその値だけにする（None なら全部）。
+    """
+    qs = [SMOKE_Q] if smoke else (qs_pick or rs.Q_FULL)
+    fs = [SMOKE_F] if smoke else (fs_pick or rs.F_FULL)
     seeds = [SMOKE_SEED] if smoke else rs.SEEDS_FULL
     jobs: list[SetJob] = []
     for cond in (c for c in CONDITIONS if c.cid in cids):
@@ -131,12 +140,16 @@ def main() -> None:
     )
     ap.add_argument("--conditions", help="回す条件（例 c1,c3）。未指定なら c1〜c7")
     ap.add_argument("--methods", help=f"回す方式（例 v2）。未指定なら {','.join(METHODS)}")
+    ap.add_argument("--q", help=f"回す流入量（例 3000）。未指定なら {','.join(map(str, rs.Q_FULL))}")
+    ap.add_argument("--f", help=f"回す必須車線変更の比率（例 0.4）。未指定なら {','.join(map(str, rs.F_FULL))}")
     ap.add_argument("--force", action="store_true", help="既存 CSV を無視して再実行")
     ap.add_argument("--dry-run", action="store_true", help="ジョブ一覧だけ表示して終了")
     args = ap.parse_args()
 
     cids = pick(args.conditions, [c.cid for c in CONDITIONS], "conditions")
     methods = pick(args.methods, list(METHODS), "methods")
+    qs_pick = [int(q) for q in pick(args.q, [str(q) for q in rs.Q_FULL], "q")] if args.q else None
+    fs_pick = [float(f) for f in pick(args.f, [str(f) for f in rs.F_FULL], "f")] if args.f else None
     if "SUMO_HOME" not in os.environ and not args.dry_run:
         raise SystemExit("SUMO_HOME が未設定です。SUMO を有効化してから実行してください。")
 
@@ -145,7 +158,7 @@ def main() -> None:
     rs.LOG_DIR = OUT_DIR / "logs"
     rs.MANIFEST = OUT_DIR / "manifest.json"
 
-    jobs = build_jobs(args.smoke, cids, methods)
+    jobs = build_jobs(args.smoke, cids, methods, qs_pick, fs_pick)
     print(
         f"[{SUITE}] jobs={len(jobs)} workers={args.workers} smoke={args.smoke} "
         f"conditions={','.join(cids)} methods={','.join(methods)} raw={rs.RAW_DIR}",
