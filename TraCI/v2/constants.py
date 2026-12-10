@@ -10,7 +10,7 @@ MAX_SPEED: float = 27  # [m/s] 最高速度
 # 最大加速度。提案は traci 制御（speedMode 0）で vType の accel が直接指令に効かないため、本値が実効上限になる
 # （_safe_accel_duration → slowDown の継続時間で accel=MAX_ACCEL にクリップ）。2.6 は SUMO passenger 既定／
 # IDM 現実レンジ（Treiber&Kesting 0.8–2.5）に基づく文献値（旧 10.0 は物理限界超の非現実値）。評価で 2.0/2.6/3.0 を感度分析。
-MAX_ACCEL: float = 2.6  # [m/s^2] 最大加速度（vType accel と統一）
+MAX_ACCEL: float = 2.0  # [m/s^2] 最大加速度（vType accel と統一。ISO 15622 の ACC の自動加速の上限）
 MAX_DECEL: float = -4.5  # [m/s^2] 最大減速度（SUMO の既定値。vType decel=4.5 と統一）
 # 緊急制動の上限減速度。最大減速 |MAX_DECEL| では前車速度へ揃える前にバンパー間が minGap を割るときだけ、
 # ここまでの減速を許す（SUMO vType の emergencyDecel 既定値と同じ）。発動回数は結果に出力する。
@@ -154,6 +154,22 @@ LEADER_LOOKAHEAD: float = 200.0  # [m]
 # 加速度を上げる速さの上限（アクセルの踏み込み）。加速度は、前 step の加速度（減速中なら 0）から 1 秒あたりこの値までしか
 # 上げない。0.1 秒で強いブレーキから強い加速へ切り替える指令を防ぐ。ブレーキ側（加速度を下げる側）は制限しない（安全側）
 ACCEL_JERK: float = 2.5  # [m/s^3]
+
+# --- 1 本の安全車間距離から作る車の動き（MOTION_MODEL）---
+# 1 で、追従・挿入判定・協調車両の減速・整列・保持・協調車両の選び方を、同じ 1 つの式から作る（0 は前の作り。比較用）。
+#   安全な速度 vsafe(車間, v前, τ, d) = −dτ + √((dτ)² + v前² + 2d·車間)（車間は minGap 控除済み。Krauss と同じ形）:
+#   前の車が d で止まっても、τ のあいだ進んでから d で止まれば最小車間距離を残せる最大の速度。
+#   - 安全: τ = 反応の遅れ τr（= 2·TIME_STEP + ACTUATION_DELAY）、d = |MAX_DECEL|
+#   - ふだんの車間: τ = TIME_HEADWAY、d = COMFORT_DECEL（減速もここまで）
+#   - 挿入判定: 後ろの車が気づく前の 1 step に加速する分（MAX_ACCEL·TIME_STEP）を後ろの車の速度に足し、τr・|MAX_DECEL| で数える
+# 1 では ACCEL_JERK・LEADER_LOOKAHEAD・FOLLOW_*・LC_REACTION_LAG・LC_SAFETY_MARGIN（挿入判定）・YIELD_GAP_MARGIN を使わない。
+MOTION_MODEL: float = 1.0
+# 実車の加減速の遅れ（指令から実際に加減速するまで）[s]
+ACTUATION_DELAY: float = 0.5
+# ふだん前の車と空ける時間（時間車頭）[s]。反応の遅れ τr より長くする（協調車両が目指す車間が、入れる車間より広くなる）
+TIME_HEADWAY: float = 1.0
+# 快適な減速の上限 [m/s^2]（ISO 15622 の ACC の自動減速の上限）。ふだんの車間へ戻すときの減速はここまで
+COMFORT_DECEL: float = 3.5
 
 # --- 通信（v2/comm.py）。上り＝各車→路側機の状態報告，下り＝路側機→各車の割当表，車車間＝要求車→周りの協調メッセージ ---
 # 遅延は TIME_STEP の整数倍 [s]，ロス率は受信者ごとに独立 [0, 1)。TTL は届いてから使い続ける時間 [s]（超えたら古い情報として

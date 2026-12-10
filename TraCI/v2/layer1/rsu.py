@@ -20,10 +20,12 @@ from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction, CarStatus
 from v2.constants import (
+    COMFORT_DECEL,
     COOP_YIELD,
     HOLD_END_MARGIN,
     MAX_DECEL,
     MIN_GAP,
+    MOTION_MODEL,
     SIMPLE_PAIR,
     STAGE_HOLD,
     VEH_LENGTH,
@@ -206,7 +208,8 @@ class RSU:
                 return False
             if SIMPLE_PAIR >= 5:
                 room = hold - VEH_LENGTH - MIN_GAP - o.lane_pos  # 要求車が保持の位置で止まったときの後ろの車間
-                return room - o.speed**2 / (2 * YIELD_DECEL) >= Safety.net_required(0.0, 0.0)
+                decel = COMFORT_DECEL if MOTION_MODEL > 0 else YIELD_DECEL  # 協調車両が下がるときの減速の上限
+                return room - o.speed**2 / (2 * decel) >= Safety.net_required(0.0, 0.0)
             gap = gap_of(o)
             if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
                 return gap + o.speed * (v_req - o.speed / 2) / YIELD_DECEL >= need

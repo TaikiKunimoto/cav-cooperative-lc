@@ -47,6 +47,7 @@ from utils.traci_wrapper import (
 from v2.constants import (
     ALIGN_DECEL,
     ALIGN_DELTA,
+    COMFORT_DECEL,
     FOLLOW_GAIN,
     FOLLOW_MIN_DECEL,
     FOLLOW_TAU,
@@ -57,6 +58,7 @@ from v2.constants import (
     LC_SAFETY_MARGIN,
     MAX_DECEL,
     MIN_GAP,
+    MOTION_MODEL,
     OPPOSITE_ORDER,
     POSITION_ORDER,
     SIMPLE_PAIR,
@@ -315,8 +317,12 @@ class Layer2:
             return
         gap = message.lane_pos - VEH_LENGTH - provider.lane_pos - MIN_GAP
         v, v_req = provider.speed, message.speed
-        target = max(0.0, v_req + FOLLOW_GAIN * (gap - Safety.net_required(v, v_req) - YIELD_GAP_MARGIN))
         provider.yield_for = message.veh_id
+        if MOTION_MODEL > 0:
+            # 車線変更車両を前の車とみなし、入れる車間より広い車間（時間車頭・快適な減速）を保つ
+            provider.propose("yield", Safety.make_room_speed(gap, v_req), COMFORT_DECEL)
+            return
+        target = max(0.0, v_req + FOLLOW_GAIN * (gap - Safety.net_required(v, v_req) - YIELD_GAP_MARGIN))
         provider.propose("yield", target, YIELD_DECEL)
 
     @staticmethod
@@ -499,7 +505,7 @@ class Layer2:
         if front_gap >= Safety.net_required(high_speed, low_speed):
             return reserved
         rear_gap = (high_pos - VEH_LENGTH) - low_pos - MIN_GAP  # 低い車の前端から高い車の後端まで（minGap 控除済み）
-        if rear_gap >= Safety.net_required(low_speed, high_speed) + LC_SAFETY_MARGIN:
+        if rear_gap >= Safety.net_required(low_speed, high_speed) + (0.0 if MOTION_MODEL > 0 else LC_SAFETY_MARGIN):
             return reserved
         if rear_gap >= 0.0 or high_speed >= YIELD_MIN_SPEED or low_pos > high_pos:
             return True
@@ -539,15 +545,21 @@ class Layer2:
         can_stop = low_pos <= slot and low.speed**2 <= 2 * abs(MAX_DECEL) * (slot - low_pos)
         reserved = can_stop and high_hold - low_pos <= HOLD_MARGIN
         if reserved:
-            low.propose("order", math.sqrt(2 * HOLD_DECEL * max(slot - low_pos, 0.0)), abs(MAX_DECEL))
+            if MOTION_MODEL > 0:
+                low.propose("order", Safety.comfort_speed(slot - low_pos, 0.0), COMFORT_DECEL)
+            else:
+                low.propose("order", math.sqrt(2 * HOLD_DECEL * max(slot - low_pos, 0.0)), abs(MAX_DECEL))
         front_gap = (low_pos - VEH_LENGTH) - high_pos - MIN_GAP  # 高い車の前端から低い車の後端まで（minGap 控除済み）
         if front_gap >= Safety.net_required(high.speed, low.speed):
             return reserved
         rear_gap = (high_pos - VEH_LENGTH) - low_pos - MIN_GAP  # 低い車の前端から高い車の後端まで（minGap 控除済み）
-        need = Safety.net_required(low.speed, high.speed) + LC_SAFETY_MARGIN
+        need = Safety.net_required(low.speed, high.speed) + (0.0 if MOTION_MODEL > 0 else LC_SAFETY_MARGIN)
         if rear_gap >= need:
             return reserved
-        if rear_gap >= 0.0:
+        if rear_gap >= 0.0 and MOTION_MODEL > 0:
+            # 高い車を前の車とみなし、入れる車間より広い車間へ下がる（協調車両の譲りと同じ）
+            low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL)
+        elif rear_gap >= 0.0:
             target = max(0.0, high.speed + FOLLOW_GAIN * (rear_gap - need))
             room = rear_gap - 2 * LC_SAFETY_MARGIN  # 止まり切ったときに残す車間（挿入判定の 0.5 m ＋ 余裕 0.5 m）
             if low.speed > high.speed:
@@ -669,6 +681,11 @@ class Layer2:
         if remaining <= 0:
             requester.propose("hold", 0.0, abs(MAX_DECEL))
             return
+        if MOTION_MODEL > 0:
+            # 保持の位置を止まった前の車とみなす（ふだんの車間で近づき、足りなければ安全に要る速度まで下げる）
+            requester.propose("hold", Safety.comfort_speed(remaining, 0.0), COMFORT_DECEL)
+            requester.propose("hold", Safety.reaction_safe_speed(remaining, 0.0), abs(MAX_DECEL))
+            return
         v_hold = math.sqrt(2 * HOLD_DECEL * remaining)
         requester.propose("hold", v_hold, abs(MAX_DECEL))
 
@@ -697,6 +714,14 @@ class Layer2:
             (nid, dist, get_veh_speed(nid))
             for nid, dist in Layer2._front_neighbors(requester.id, going_right, requester.speed)
         ]
+        if MOTION_MODEL > 0:
+            # 前が足りないときだけ、足りない目標車線の前の車を前の車とみなして、入れる車間より広い車間へ下がる。
+            # 後ろだけ足りないときは何もしない（協調車両が下がる）
+            if not check.front_ok:
+                for nid, dist, v in fronts:
+                    if nid not in yielding and dist < Safety.net_required(requester.speed, v):
+                        requester.propose("align", Safety.make_room_speed(dist, v), COMFORT_DECEL)
+            return
         if not check.front_ok:
             blocking = [
                 v for nid, dist, v in fronts if nid not in yielding and dist < Safety.net_required(requester.speed, v)

@@ -8,16 +8,35 @@ import math
 
 from status.status import CarAction
 from v2.constants import (
+    ACTUATION_DELAY,
+    COMFORT_DECEL,
     DELAY,
     FRICTION_COEFFICIENT,
     HOLD_DECEL,
     LC_REACTION_LAG,
     LC_SAFETY_MARGIN,
+    MAX_ACCEL,
     MAX_DECEL,
+    MAX_SPEED,
     MIN_GAP,
+    MOTION_MODEL,
+    TIME_HEADWAY,
+    TIME_STEP,
     VEH_LENGTH,
 )
 from v2.lc_request import LCRequest
+
+# 反応の遅れ τr: 判定の step の次に指令が効き（1 step）、もう 1 step を安全側に足し、実車の加減速の遅れを足す
+REACTION_LAG: float = 2 * TIME_STEP + ACTUATION_DELAY
+if MOTION_MODEL > 0:
+    if not TIME_HEADWAY > REACTION_LAG:
+        raise ValueError(
+            f"TIME_HEADWAY は反応の遅れより長くする必要があります（TIME_HEADWAY={TIME_HEADWAY}, τr={REACTION_LAG}）"
+        )
+    if not 0 < COMFORT_DECEL <= abs(MAX_DECEL):
+        raise ValueError(
+            f"COMFORT_DECEL は 0 より大きく |MAX_DECEL| 以下にしてください（{COMFORT_DECEL}, {abs(MAX_DECEL)}）"
+        )
 
 
 class Safety:
@@ -47,8 +66,61 @@ class Safety:
         挿入判定・対向の 2 台の順番（Layer2）と追従（``V2CAV.control_speed`` の安全車間）がこの 1 本の定義を使う
         （層の間で安全の定義を食い違わせない）。
         """
+        if MOTION_MODEL > 0:
+            return Safety.insertion_gap(v_back, v_front)
         braking = max(0.0, (v_back**2 - v_front**2) / (2 * abs(MAX_DECEL)))
         return braking + v_back * LC_REACTION_LAG + LC_SAFETY_MARGIN
+
+    @staticmethod
+    def insertion_gap(v_back: float, v_front: float) -> float:
+        """MOTION_MODEL: 車線変更で入るのに要る車間（minGap 控除済み）。
+
+        後ろの車は車線変更に気づく前の 1 step に加速しているかもしれないので、その分 ``MAX_ACCEL·TIME_STEP`` を
+        後ろの車の速度に足し、反応の遅れ τr のあと |MAX_DECEL| で止まっても、|MAX_DECEL| で止まる前の車に追突しない車間::
+
+            u·τr + max(0, (u² − v_front²) / (2·|MAX_DECEL|))   （u = v_back + MAX_ACCEL·TIME_STEP）
+        """
+        u = v_back + MAX_ACCEL * TIME_STEP
+        return u * REACTION_LAG + max(0.0, (u**2 - v_front**2) / (2 * abs(MAX_DECEL)))
+
+    @staticmethod
+    def safe_speed(gap: float, v_front: float, lag: float, decel: float) -> float:
+        """MOTION_MODEL: 前の車が decel で止まっても、lag のあいだ進んでから decel で止まれば最小車間距離を残せる最大の速度。
+
+        v·lag + v²/(2·decel) ≦ gap + v_front²/(2·decel) を満たす最大の v（gap は minGap 控除済み。負なら 0 を返しうる）::
+
+            −decel·lag + √((decel·lag)² + v_front² + 2·decel·gap)
+        """
+        disc = (decel * lag) ** 2 + v_front**2 + 2 * decel * gap
+        if disc <= 0:
+            return 0.0
+        return max(0.0, -decel * lag + math.sqrt(disc))
+
+    @staticmethod
+    def comfort_speed(gap: float, v_front: float) -> float:
+        """MOTION_MODEL: ふだんの車間（時間車頭 TIME_HEADWAY・快適な減速 COMFORT_DECEL）を保つ速度。"""
+        return Safety.safe_speed(gap, v_front, TIME_HEADWAY, COMFORT_DECEL)
+
+    @staticmethod
+    def reaction_safe_speed(gap: float, v_front: float) -> float:
+        """MOTION_MODEL: 安全に要る速度の上限（反応の遅れ τr・最大減速 |MAX_DECEL|）。"""
+        return Safety.safe_speed(gap, v_front, REACTION_LAG, abs(MAX_DECEL))
+
+    @staticmethod
+    def make_room_speed(gap: float, v_front: float) -> float:
+        """MOTION_MODEL: 横の車線の車（協調車両から見た車線変更車両、整列する車線変更車両から見た目標車線の前の車）が
+        入れる車間を作る速度。挿入判定と同じく、気づく前の 1 step の加速の分を引き、時間車頭・快適な減速で数える。
+
+        こうして保つ車間は挿入判定の車間より必ず広い（TIME_HEADWAY > τr、COMFORT_DECEL ≦ |MAX_DECEL|）ので、
+        有限の時間で挿入判定を越える。
+        """
+        return max(0.0, Safety.comfort_speed(gap, v_front) - MAX_ACCEL * TIME_STEP)
+
+    @staticmethod
+    def leader_lookahead() -> float:
+        """MOTION_MODEL: 前の車を探す距離。最高速度で走る車の速度を、止まった前の車が変え始める距離（これより遠い車は
+        速度を変えない）: minGap ＋ TIME_HEADWAY·MAX_SPEED ＋ MAX_SPEED²/(2·COMFORT_DECEL)。"""
+        return MIN_GAP + TIME_HEADWAY * MAX_SPEED + MAX_SPEED**2 / (2 * COMFORT_DECEL)
 
     @staticmethod
     def stop_pos_behind(requester_pos: float) -> float:

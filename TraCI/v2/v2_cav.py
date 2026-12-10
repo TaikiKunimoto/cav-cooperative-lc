@@ -33,6 +33,7 @@ from utils.traci_wrapper import (
 from v2.constants import (
     ACCEL_JERK,
     ACTIVATION_MARGIN,
+    COMFORT_DECEL,
     EMERGENCY_DECEL,
     FOLLOW_GAIN,
     FOLLOW_MIN_DECEL,
@@ -42,6 +43,7 @@ from v2.constants import (
     MAX_ACCEL,
     MAX_DECEL,
     MIN_GAP,
+    MOTION_MODEL,
     OBSTACLE_DECEL,
     SUMO_DEFAULT_LC_MODE,
     TIME_STEP,
@@ -60,6 +62,9 @@ if "SUMO_HOME" in os.environ:
 else:
     sys.exit("please declare environment variable 'SUMO_HOME'")
 import traci
+
+# 前の車を探す距離（MOTION_MODEL では式から決まる。Safety.leader_lookahead）
+_LOOKAHEAD: float = Safety.leader_lookahead() if MOTION_MODEL > 0 else LEADER_LOOKAHEAD
 
 
 class V2CAV(BaseModel):
@@ -481,7 +486,7 @@ class V2CAV(BaseModel):
         self.road = get_veh_road_id(self.id)
         self.lane = get_veh_lane_index(self.id)
         self.lane_id = get_veh_lane_id(self.id)
-        self.leader = get_veh_leader(self.id, LEADER_LOOKAHEAD)
+        self.leader = get_veh_leader(self.id, _LOOKAHEAD)
         self.leader_distance = self.leader[1] if self.leader is not None else None
         self.leader_speed = get_veh_speed(self.leader[0]) if self.leader is not None else None
         self.leader_accel = get_veh_acceleration(self.leader[0]) if self.leader is not None else None
@@ -533,6 +538,12 @@ class V2CAV(BaseModel):
                 self.emergency_brake_counter += 1
                 self.propose(SpeedArbiter.EMERGENCY, v_lead, min(needed, EMERGENCY_DECEL))
                 return
+        if MOTION_MODEL > 0:
+            # ふだんの車間（時間車頭・快適な減速まで）と、安全に要る速度（反応の遅れ・最大減速まで）の 2 つ
+            self.propose("follow", min(speed_limit, Safety.comfort_speed(gap, v_lead)), COMFORT_DECEL)
+            self.propose("safe", min(speed_limit, Safety.reaction_safe_speed(gap, v_lead)), abs(MAX_DECEL))
+            return
+        if speed_diff > 0:
             # 臨界制動バンド: 相対制動に必要な距離（＋固定 1 m ＋ 離散制御ラグ 0.2 s 分）を割り込んだら最大減速で前車速度へ
             braking_needed = (v**2 - v_lead**2) / (2 * abs(MAX_DECEL)) + 1.0 + 0.2 * v
             if gap < braking_needed:
@@ -575,6 +586,8 @@ class V2CAV(BaseModel):
     # --- 計算ヘルパ ---
     def _accel_cap(self) -> float:
         """この step に許す加速度の上限: 前 step の加速度（減速中なら 0）＋ ACCEL_JERK·Δt（MAX_ACCEL まで）。"""
+        if MOTION_MODEL > 0:
+            return MAX_ACCEL  # 加速の側の上げ方の上限は使わない
         a_prev = (self.speed_history[-1] - self.speed_history[-2]) / TIME_STEP if len(self.speed_history) >= 2 else 0.0
         return min(MAX_ACCEL, max(a_prev, 0.0) + ACCEL_JERK * TIME_STEP)
 
