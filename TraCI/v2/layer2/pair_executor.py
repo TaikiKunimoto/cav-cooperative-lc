@@ -287,6 +287,8 @@ class Layer2:
         if message.resolved:
             return False
         if SIMPLE_PAIR > 0:
+            if SIMPLE_PAIR >= 4 and not message.front_ok:
+                return False  # 4: 要求車の前側が足りているときだけ譲る（譲れば入れるときだけ）
             Layer2._follow_requester(provider, message)
             return True
         if message.speed < YIELD_MIN_SPEED:

@@ -177,7 +177,7 @@ class RSU:
             if o.lane_pos is None:
                 return False
             gap = gap_of(o)
-            if SIMPLE_PAIR >= 2 and SIMPLE_PAIR < 3:
+            if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
                 return gap + o.speed * (v_req - o.speed / 2) / YIELD_DECEL >= need
             if gap < 0.0:
                 return SIMPLE_PAIR >= 3 and v_req >= YIELD_MIN_SPEED
@@ -187,7 +187,7 @@ class RSU:
         def keepable(o: VehObs) -> bool:
             if o.lane_pos is None:
                 return False
-            if SIMPLE_PAIR >= 2 and SIMPLE_PAIR < 3:
+            if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
                 return selectable(o)
             return gap_of(o) >= 0.0 or (SIMPLE_PAIR >= 3 and v_req >= YIELD_MIN_SPEED)
 
