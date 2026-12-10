@@ -60,6 +60,7 @@ from v2.constants import (
     OPPOSITE_ORDER,
     POSITION_ORDER,
     SIMPLE_PAIR,
+    YIELD_GAP_MARGIN,
     STAGE_HOLD,
     TIME_STEP,
     VEH_LENGTH,
@@ -314,7 +315,7 @@ class Layer2:
             return
         gap = message.lane_pos - VEH_LENGTH - provider.lane_pos - MIN_GAP
         v, v_req = provider.speed, message.speed
-        target = max(0.0, v_req + FOLLOW_GAIN * (gap - Safety.net_required(v, v_req)))
+        target = max(0.0, v_req + FOLLOW_GAIN * (gap - Safety.net_required(v, v_req) - YIELD_GAP_MARGIN))
         provider.yield_for = message.veh_id
         provider.propose("yield", target, YIELD_DECEL)
 
