@@ -235,7 +235,10 @@ class LCRequest(BaseModel):
         障害物を越えれば、障害物から締切までのあいだで入る。障害物が締切より先なら妨げにならない。
         要求は出したままにする（``blocked``）。締切前の保持が働き、障害物を越えたあとの残りの距離で止まれる速度で近づく。
         """
-        if OBSTACLE_BLOCK >= 2 and req.remaining_k > 1:
+        if OBSTACLE_BLOCK == 2 and req.remaining_k > 1:
             return False  # 途中の車線へは入ってよい（入ったあとは回避の操作で封鎖の手前で目的地の側へ抜ける）
+        # 3 = 見る範囲を次の 1 段の締切（保持が止まる位置と同じ D − (k − 1)·R）までにする。最後の締切までを見ると、
+        # 封鎖が中間の締切と最後の締切のあいだにあるとき、保持で封鎖の手前に止まったまま封鎖を越えられない。
+        end = req.stage_deadline if OBSTACLE_BLOCK == 3 else req.deadline_pos
         next_lane = req.current_lane + (1 if req.direction == CarAction.CHANGE_LEFT else -1)
-        return any(req.current_pos < p < req.deadline_pos for p in obstacles.get(next_lane, []))
+        return any(req.current_pos < p < end for p in obstacles.get(next_lane, []))
