@@ -132,10 +132,24 @@ class Safety:
         return max(0.0, Safety.comfort_speed(gap, v_front) - MAX_ACCEL * TIME_STEP)
 
     @staticmethod
+    def hold_distance(v: float) -> float:
+        """MOTION_MODEL: 止まった前の車（保持の位置を含む）へふだんの車間で近づく車が、速度 v から下げ始める控除済みの
+        距離 v·TIME_HEADWAY ＋ v²/(2·COMFORT_DECEL)（``comfort_speed(gap, 0) = v`` を gap について解いたもの）。"""
+        return v * TIME_HEADWAY + v**2 / (2 * COMFORT_DECEL)
+
+    @staticmethod
+    def yield_stop_distance(v: float) -> float:
+        """MOTION_MODEL: 協調車両に選ばれた車が、役を知ってから快適な減速で止まるまでに進む距離。挿入の判定と同じく、
+        知るまでの 1 step に最大加速度で上がりうる u = v ＋ MAX_ACCEL·TIME_STEP で、反応の遅れのあと止まる
+        u·REACTION_LAG ＋ u²/(2·COMFORT_DECEL)。"""
+        u = v + MAX_ACCEL * TIME_STEP
+        return u * REACTION_LAG + u**2 / (2 * COMFORT_DECEL)
+
+    @staticmethod
     def leader_lookahead() -> float:
         """MOTION_MODEL: 前の車を探す距離。最高速度で走る車の速度を、止まった前の車が変え始める距離（これより遠い車は
-        速度を変えない）: minGap ＋ TIME_HEADWAY·MAX_SPEED ＋ MAX_SPEED²/(2·COMFORT_DECEL)。"""
-        return MIN_GAP + TIME_HEADWAY * MAX_SPEED + MAX_SPEED**2 / (2 * COMFORT_DECEL)
+        速度を変えない）: minGap ＋ ``hold_distance(MAX_SPEED)``。"""
+        return MIN_GAP + Safety.hold_distance(MAX_SPEED)
 
     @staticmethod
     def stop_pos_behind(requester_pos: float) -> float:

@@ -16,7 +16,17 @@ route 名（r_exit/r_pass）には依存しない。
 from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction
-from v2.constants import ACTIVATION_MARGIN, HOLD_DECEL, HOLD_END_MARGIN, MAX_ACCEL, MERGE_SPEED, R
+from v2.constants import (
+    ACTIVATION_MARGIN,
+    COMFORT_DECEL,
+    HOLD_DECEL,
+    HOLD_END_MARGIN,
+    MAX_ACCEL,
+    MERGE_SPEED,
+    MOTION_MODEL,
+    TIME_HEADWAY,
+    R,
+)
 from v2.snapshot import Snapshot, VehObs
 
 
@@ -177,7 +187,12 @@ class LCRequest(BaseModel):
         if speed >= merge_speed:
             return False
         remaining = (req.deadline_pos - req.current_pos) - (req.remaining_k - 1) * R - HOLD_END_MARGIN
-        needed = (merge_speed**2 - speed**2) / (2 * MAX_ACCEL) + merge_speed**2 / (2 * HOLD_DECEL)
+        # MOTION_MODEL: 保持と同じ式で止まれる距離（Safety.hold_distance。safety が本モジュールを読むので式を直接書く）
+        if MOTION_MODEL > 0:
+            stop = merge_speed * TIME_HEADWAY + merge_speed**2 / (2 * COMFORT_DECEL)
+        else:
+            stop = merge_speed**2 / (2 * HOLD_DECEL)
+        needed = (merge_speed**2 - speed**2) / (2 * MAX_ACCEL) + stop
         return remaining >= needed
 
     @classmethod

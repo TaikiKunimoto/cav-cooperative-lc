@@ -20,7 +20,6 @@ from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction, CarStatus
 from v2.constants import (
-    COMFORT_DECEL,
     COOP_YIELD,
     HOLD_END_MARGIN,
     MAX_DECEL,
@@ -184,8 +183,8 @@ class RSU:
         - 2: 選ぶ・続けるとも 1 つの式: 提供車が YIELD_DECEL で止まるまで下がる間（要求車は今の速度のまま）に、要求車の
           後ろに入るのに要る隙間ができる車（横の車も、要求車が速ければ入る。要求車が止まっていれば 1 と同じ）。
         - 3: 1 の車に加えて、要求車が YIELD_MIN_SPEED 以上で動いているときは横の車も（続けるのも同じ）。
-        - 5（6 も同じ式。6 は候補がすぐ後ろの 1 台だけ）: 要求車が保持の位置（締切か前の障害物の手前）で止まって待つとしても、その後ろで YIELD_DECEL で
-          止まれる車（要求車の速度は使わない。止まって保持している要求車には、その後ろで止まれる車）。
+        - 5（6 も同じ式。6 は候補がすぐ後ろの 1 台だけ）: 要求車が保持の位置（締切か前の障害物の手前）で止まって待つと
+          しても、その後ろで YIELD_DECEL（MOTION_MODEL では反応の遅れのあと COMFORT_DECEL）で止まれる車（要求車の速度は使わない。止まって保持している要求車には、その後ろで止まれる車）。
         """
         me = snap.obs[req.veh_id]
         v_req = me.speed
@@ -208,8 +207,9 @@ class RSU:
                 return False
             if SIMPLE_PAIR >= 5:
                 room = hold - VEH_LENGTH - MIN_GAP - o.lane_pos  # 要求車が保持の位置で止まったときの後ろの車間
-                decel = COMFORT_DECEL if MOTION_MODEL > 0 else YIELD_DECEL  # 協調車両が下がるときの減速の上限
-                return room - o.speed**2 / (2 * decel) >= Safety.net_required(0.0, 0.0)
+                if MOTION_MODEL > 0:  # 反応の遅れのあと快適な減速で止まっても、止まった車どうしの挿入の車間が残る
+                    return room - Safety.yield_stop_distance(o.speed) >= Safety.net_required(0.0, 0.0)
+                return room - o.speed**2 / (2 * YIELD_DECEL) >= Safety.net_required(0.0, 0.0)
             gap = gap_of(o)
             if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
                 return gap + o.speed * (v_req - o.speed / 2) / YIELD_DECEL >= need
