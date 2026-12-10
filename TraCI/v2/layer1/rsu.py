@@ -175,12 +175,20 @@ class RSU:
         - 2: 選ぶ・続けるとも 1 つの式: 提供車が YIELD_DECEL で止まるまで下がる間（要求車は今の速度のまま）に、要求車の
           後ろに入るのに要る隙間ができる車（横の車も、要求車が速ければ入る。要求車が止まっていれば 1 と同じ）。
         - 3: 1 の車に加えて、要求車が YIELD_MIN_SPEED 以上で動いているときは横の車も（続けるのも同じ）。
-        - 5: 選ぶ・続けるとも 1 つの式: 要求車が保持の位置（締切の手前）で止まって待つとしても、その後ろで YIELD_DECEL で
+        - 5: 選ぶ・続けるとも 1 つの式: 要求車が保持の位置（締切か前の障害物の手前）で止まって待つとしても、その後ろで YIELD_DECEL で
           止まれる車（要求車の速度は使わない。止まって保持している要求車には、その後ろで止まれる車）。
         """
-        v_req = snap.obs[req.veh_id].speed
+        me = snap.obs[req.veh_id]
+        v_req = me.speed
         need = Safety.net_required(v_req, v_req)
-        hold = (req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos) - HOLD_END_MARGIN
+        # 要求車の前端が行ける最後の位置: 車線の終わり（締切）か、自分の車線の前にある障害物の後端の minGap 手前の近い方
+        # （回避の締切は障害物の前端なので、障害物の車体の分だけ先になっている）。保持はその HOLD_END_MARGIN 手前。
+        dead_end = req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos
+        for o in snap.obs.values():
+            if o.is_obstacle and o.road == me.road and o.lane == me.lane and o.lane_pos is not None:
+                if o.lane_pos > req.current_pos:
+                    dead_end = min(dead_end, o.lane_pos - VEH_LENGTH - MIN_GAP)
+        hold = dead_end - HOLD_END_MARGIN
 
         def gap_of(o: VehObs) -> float:
             assert o.lane_pos is not None
