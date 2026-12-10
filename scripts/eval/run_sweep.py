@@ -53,7 +53,24 @@ MLC_ENVS = ["diverge", "merge", "weave", "weave2"]
 
 Q_FULL = [1500, 2000, 2500, 3000, 3500, 4000]
 F_FULL = [0.2, 0.4, 0.6]
-SEEDS_FULL = [1, 2, 3, 4, 5]
+
+
+def _seeds_from_env(default: list[int]) -> list[int]:
+    """環境変数 EVAL_SEEDS（例 "1,2"）で回す seed を絞る。未設定なら default。同じ seed の run は結果が同じなので、
+    残りの seed は後から同じコミットで足せる（既存 CSV は飛ばす）。"""
+    raw = os.environ.get("EVAL_SEEDS", "").strip()
+    if not raw:
+        return default
+    try:
+        seeds = [int(s) for s in raw.split(",") if s.strip()]
+    except ValueError as e:
+        raise ValueError(f"EVAL_SEEDS は整数のカンマ区切り（例 1,2）。受け取った値: {raw!r}") from e
+    if not seeds or any(s < 1 for s in seeds):
+        raise ValueError(f"EVAL_SEEDS は 1 以上の整数を 1 つ以上。受け取った値: {raw!r}")
+    return seeds
+
+
+SEEDS_FULL = _seeds_from_env([1, 2, 3, 4, 5])
 
 Q_QUICK = [2000, 3000]
 F_QUICK = [0.4]
