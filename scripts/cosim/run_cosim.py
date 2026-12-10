@@ -127,7 +127,11 @@ def main() -> None:
     ap.add_argument("--name", default=None, help="出力名（既定: <env>_Q<inflow>_f<mlc>_s<seed>）")
     ap.add_argument("--set", dest="set_spec", default=None, help="v2 の定数の上書き（v2 の --set と同じ書式）")
     ap.add_argument("--policy", default=None, help="v2 の --policy")
+    ap.add_argument("--obstacle", default=None, help="v2 の --obstacle（例 1,500,60。straight の封鎖に使う）")
     ap.add_argument("--ns3-dir", type=Path, default=DEFAULT_NS3_DIR, help="VaN3Twin の ns-3-dev")
+    ap.add_argument(
+        "--ns3-bin", type=Path, default=None, help="v2-cosim の実行ファイル（既定: --ns3-dir の build/scratch）"
+    )
     ap.add_argument("--ns3-arg", action="append", default=[], help="ns-3 に渡す NAME=VALUE（例 txPower=10）。複数可")
     ap.add_argument("--fake", action="store_true", help="ns-3 の代わりに fake_ns3.py を使う")
     ap.add_argument("--timeout", type=float, default=6 * 3600, help="1 run の上限 [s]")
@@ -144,6 +148,8 @@ def main() -> None:
         v2_cmd += ["--set", args.set_spec]
     if args.policy:
         v2_cmd += ["--policy", args.policy]
+    if args.obstacle:
+        v2_cmd += ["--obstacle", args.obstacle]
     v2_env = {**os.environ, "EVAL_OUTPUT_DIR": str(out), "EVAL_OUTPUT_NAME": name, "V2_COMM_LOG": "1"}
     v2_env["PYTHONUNBUFFERED"] = "1"  # 実行中でもログで進み具合が見えるように
 
@@ -155,7 +161,8 @@ def main() -> None:
         run_info["peer"] = "fake"
     else:
         rsu_x, rsu_y = rsu_position(args.env)
-        peer_cmd = [str(ns3_binary(args.ns3_dir)), f"--sumoPort={sumo_port}", f"--bridgePort={bridge_port}"]
+        binary = args.ns3_bin.resolve() if args.ns3_bin else ns3_binary(args.ns3_dir)
+        peer_cmd = [str(binary), f"--sumoPort={sumo_port}", f"--bridgePort={bridge_port}"]
         peer_cmd += [f"--rsuX={rsu_x:.2f}", f"--rsuY={rsu_y:.2f}", f"--summaryFile={out / (name + '__ns3.txt')}"]
         peer_cmd += [f"--{arg}" for arg in args.ns3_arg]
         lib_dir = args.ns3_dir / "build" / "lib"

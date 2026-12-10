@@ -1,0 +1,14 @@
+diff --git a/src/lte/model/lte-rrc-sap.cc b/src/lte/model/lte-rrc-sap.cc
+index df4c35a..3be79af 100644
+--- a/src/lte/model/lte-rrc-sap.cc
++++ b/src/lte/model/lte-rrc-sap.cc
+@@ -612,6 +612,9 @@ LteRrcSap::GetSlResoResvPrdValue(const LteRrcSap::SlResourceReservePeriod& perio
+     case SlResourceReservePeriod::MS200:
+         perodInt = 200;
+         break;
++    case SlResourceReservePeriod::MS250:
++        perodInt = 250;
++        break;
+     case SlResourceReservePeriod::MS300:
+         perodInt = 300;
+         break;
