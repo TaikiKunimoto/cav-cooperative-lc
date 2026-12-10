@@ -569,9 +569,13 @@ class Layer2:
                 decel = FOLLOW_MIN_DECEL
             low.propose("order", min(target, high.speed), decel)
         elif high.speed >= YIELD_MIN_SPEED:
-            low.propose("order", max(high.speed - YIELD_DELTA, 0.0), YIELD_DECEL)
+            if MOTION_MODEL > 0:  # 横に重なっていても同じ式（車間が負の分だけ高い車より遅い目標になる）
+                low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL)
+            else:
+                low.propose("order", max(high.speed - YIELD_DELTA, 0.0), YIELD_DECEL)
         elif low_pos > high_pos:
-            low.propose("order", low.speed + ALIGN_DELTA, ALIGN_DECEL)
+            if MOTION_MODEL == 0:  # MOTION_MODEL では何も出さない（ふだんの追従で前へ出る）
+                low.propose("order", low.speed + ALIGN_DELTA, ALIGN_DECEL)
         elif not can_stop and Layer2._hold_pos(low_req) - high_pos >= clearance:
             return False  # 止まった高い車の入る場所の手前で止まれず、自分はその先で止まる: 通り過ぎる
         else:

@@ -107,6 +107,9 @@ class V2CAV(BaseModel):
     leader_distance: float | None = None
     leader_speed: float | None = None
     leader_accel: float | None = None  # 先行車の直近 step の加速度 [m/s²]（減速中は負）
+    relax_leader: str | None = None  # MOTION_MODEL: 車間の緩和を数えている前の車
+    relax_start: float = 0.0  # その前の車になった時刻 [s]
+    relax_headway0: float = 0.0  # そのときの時間車頭 [s]（ここから TIME_HEADWAY へ戻す）
     length: float = 5.0
     status: CarStatus = CarStatus.NORMAL
     # この step の速度候補（追従 control_speed と Layer2 が積み、apply_speed_command が 1 つに決めて消費する）
@@ -526,6 +529,7 @@ class V2CAV(BaseModel):
         speed_limit = get_lane_max_speed(self.lane_id)
         self.propose("limit", speed_limit, abs(MAX_DECEL))
         if self.leader is None or self.leader_speed is None or self.leader_distance is None:
+            self.relax_leader = None
             return
         gap, v, v_lead = self.leader_distance, self.speed, self.leader_speed
         speed_diff = v - v_lead
@@ -540,7 +544,11 @@ class V2CAV(BaseModel):
                 return
         if MOTION_MODEL > 0:
             # ふだんの車間（時間車頭・快適な減速まで）と、安全に要る速度（反応の遅れ・最大減速まで）の 2 つ
-            self.propose("follow", min(speed_limit, Safety.comfort_speed(gap, v_lead)), COMFORT_DECEL)
+            if self.leader[0] != self.relax_leader:  # 前の車が替わった: そのときの時間車頭から戻し始める
+                self.relax_leader, self.relax_start = self.leader[0], self.sim_time
+                self.relax_headway0 = Safety.relax_start_headway(gap, v)
+            headway = Safety.relaxed_headway(self.relax_headway0, self.sim_time - self.relax_start)
+            self.propose("follow", min(speed_limit, Safety.comfort_speed(gap, v_lead, headway)), COMFORT_DECEL)
             self.propose("safe", min(speed_limit, Safety.reaction_safe_speed(gap, v_lead)), abs(MAX_DECEL))
             return
         if speed_diff > 0:

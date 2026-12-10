@@ -20,6 +20,7 @@ from v2.constants import (
     MAX_SPEED,
     MIN_GAP,
     MOTION_MODEL,
+    RELAX_TIME,
     TIME_HEADWAY,
     TIME_STEP,
     VEH_LENGTH,
@@ -97,9 +98,23 @@ class Safety:
         return max(0.0, -decel * lag + math.sqrt(disc))
 
     @staticmethod
-    def comfort_speed(gap: float, v_front: float) -> float:
-        """MOTION_MODEL: ふだんの車間（時間車頭 TIME_HEADWAY・快適な減速 COMFORT_DECEL）を保つ速度。"""
-        return Safety.safe_speed(gap, v_front, TIME_HEADWAY, COMFORT_DECEL)
+    def comfort_speed(gap: float, v_front: float, headway: float = TIME_HEADWAY) -> float:
+        """MOTION_MODEL: ふだんの車間（時間車頭 headway・快適な減速 COMFORT_DECEL）を保つ速度。"""
+        return Safety.safe_speed(gap, v_front, headway, COMFORT_DECEL)
+
+    @staticmethod
+    def relax_start_headway(gap: float, speed: float) -> float:
+        """MOTION_MODEL: 前の車が替わったときの時間車頭の始まり: そのときの時間車頭（車間 ÷ 速度）を τr〜TIME_HEADWAY に収めた値。"""
+        if speed <= 0:
+            return TIME_HEADWAY
+        return min(TIME_HEADWAY, max(REACTION_LAG, gap / speed))
+
+    @staticmethod
+    def relaxed_headway(start: float, elapsed: float) -> float:
+        """MOTION_MODEL: 前の車が替わってから elapsed 秒の時間車頭（start から TIME_HEADWAY へ RELAX_TIME かけて直線で戻す）。"""
+        if RELAX_TIME <= 0 or elapsed >= RELAX_TIME:
+            return TIME_HEADWAY
+        return start + (TIME_HEADWAY - start) * max(0.0, elapsed) / RELAX_TIME
 
     @staticmethod
     def reaction_safe_speed(gap: float, v_front: float) -> float:
