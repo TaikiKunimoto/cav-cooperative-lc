@@ -152,6 +152,8 @@ class RSU:
         # members は縦位置降順なので viable も降順（先頭＝最近傍）
         if snap.obs[req.veh_id].speed >= YIELD_MIN_SPEED:
             return viable[0]
+        if MOTION_MODEL > 0:
+            return RSU._provider_for_stopped(req, snap, viable)
         stop_pos = Safety.stop_pos_behind(req.current_pos)
         for vid in viable:
             o = snap.obs[vid]
@@ -170,6 +172,31 @@ class RSU:
                 and o.speed <= Safety.stop_speed(stop_pos - o.lane_pos)
             ):
                 return vid  # 入る場所の手前で HOLD_DECEL で止まれる最も近い後続
+        return None
+
+    @staticmethod
+    def _provider_for_stopped(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
+        """MOTION_MODEL の今の版の選び方で、止まった要求車の提供車。``viable`` は縦位置降順（先頭＝最近傍）。
+
+        今この要求車に譲っている車は、反応の遅れのあと最大減速で要求車の後ろに止まれるうちは続ける。新しく選ぶのは、
+        反応の遅れのあと快適な減速で止まっても、止まった車どうしの入れる車間を残せる最も近い後続（選び方 5・6 と同じ式。
+        横に並んでいる車は車間が負なので選ばれない）。
+        """
+        floor = Safety.net_required(0.0, 0.0)
+
+        def gap_of(o: VehObs) -> float:
+            assert o.lane_pos is not None
+            return req.current_pos - VEH_LENGTH - MIN_GAP - o.lane_pos
+
+        for vid in viable:
+            o = snap.obs[vid]
+            if o.yield_for == req.veh_id and o.lane_pos is not None:
+                if o.speed <= Safety.reaction_safe_speed(max(gap_of(o) - floor, 0.0), 0.0):
+                    return vid
+        for vid in viable:
+            o = snap.obs[vid]
+            if o.lane_pos is not None and gap_of(o) - Safety.yield_stop_distance(o.speed) >= floor:
+                return vid
         return None
 
     @staticmethod

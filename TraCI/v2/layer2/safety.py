@@ -13,6 +13,7 @@ from v2.constants import (
     DELAY,
     FRICTION_COEFFICIENT,
     HOLD_DECEL,
+    HOLD_MARGIN,
     LC_REACTION_LAG,
     LC_SAFETY_MARGIN,
     MAX_ACCEL,
@@ -132,10 +133,16 @@ class Safety:
         return max(0.0, Safety.comfort_speed(gap, v_front) - MAX_ACCEL * TIME_STEP)
 
     @staticmethod
+    def follow_gap(v: float, v_front: float) -> float:
+        """MOTION_MODEL: 前の車（速度 v_front）にふだんの車間で付いていく車が、速度 v から下げ始める控除済みの車間
+        v·TIME_HEADWAY ＋ (v² − v_front²)/(2·COMFORT_DECEL)（``comfort_speed(gap, v_front) = v`` を gap について解いたもの）。"""
+        return v * TIME_HEADWAY + (v**2 - v_front**2) / (2 * COMFORT_DECEL)
+
+    @staticmethod
     def hold_distance(v: float) -> float:
-        """MOTION_MODEL: 止まった前の車（保持の位置を含む）へふだんの車間で近づく車が、速度 v から下げ始める控除済みの
-        距離 v·TIME_HEADWAY ＋ v²/(2·COMFORT_DECEL)（``comfort_speed(gap, 0) = v`` を gap について解いたもの）。"""
-        return v * TIME_HEADWAY + v**2 / (2 * COMFORT_DECEL)
+        """MOTION_MODEL: 止まった前の車（保持の位置を含む）へ近づく車が、速度 v から下げ始める控除済みの距離
+        ``follow_gap(v, 0)``。"""
+        return Safety.follow_gap(v, 0.0)
 
     @staticmethod
     def yield_stop_distance(v: float) -> float:
@@ -150,6 +157,29 @@ class Safety:
         """MOTION_MODEL: 前の車を探す距離。最高速度で走る車の速度を、止まった前の車が変え始める距離（これより遠い車は
         速度を変えない）: minGap ＋ ``hold_distance(MAX_SPEED)``。"""
         return MIN_GAP + Safety.hold_distance(MAX_SPEED)
+
+    @staticmethod
+    def hold_region() -> float:
+        """締切前の保持と、対向の順番で位置を残すのを始める、保持の位置までの距離。MOTION_MODEL では前の車を探す
+        範囲と同じ式（最高速度の車が止まった前の車で速度を変え始める距離）、そうでなければ HOLD_MARGIN。"""
+        return Safety.leader_lookahead() if MOTION_MODEL > 0 else HOLD_MARGIN
+
+    @staticmethod
+    def slot_length() -> float:
+        """止まった車の後ろに、もう 1 台が止まって入れるだけの長さ（1 台分）: 車長 ＋ minGap ＋ 止まった車どうしの
+        入れる車間。MOTION_MODEL では ``net_required(0, 0)``、そうでなければ余裕 2·LC_SAFETY_MARGIN。"""
+        rest = Safety.net_required(0.0, 0.0) if MOTION_MODEL > 0 else 2 * LC_SAFETY_MARGIN
+        return VEH_LENGTH + MIN_GAP + rest
+
+    @staticmethod
+    def can_stop_within(gap: float, speed: float) -> bool:
+        """速度 speed の車が、最大減速で距離 gap の手前に止まれるか（gap ≧ 0 のときだけ）。MOTION_MODEL では反応の
+        遅れのあと（speed ≦ ``reaction_safe_speed(gap, 0)``）、そうでなければすぐに（speed² ≦ 2·|MAX_DECEL|·gap）。"""
+        if gap < 0.0:
+            return False
+        if MOTION_MODEL > 0:
+            return speed <= Safety.reaction_safe_speed(gap, 0.0)
+        return speed**2 <= 2 * abs(MAX_DECEL) * gap
 
     @staticmethod
     def stop_pos_behind(requester_pos: float) -> float:

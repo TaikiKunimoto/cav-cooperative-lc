@@ -54,7 +54,6 @@ from v2.constants import (
     FRONT_YIELD_LOOKBACK,
     HOLD_DECEL,
     HOLD_END_MARGIN,
-    HOLD_MARGIN,
     LC_SAFETY_MARGIN,
     MAX_DECEL,
     MIN_GAP,
@@ -202,7 +201,7 @@ class Layer2:
             # 目標レーンのスロットに自分を縦方向で整列させ、挿入成功率を上げる（障害物の手前の車はしない）
             if not req.blocked:
                 Layer2._requester_align_to_slot(requester, req, check, yielding)
-            if Layer2._hold_pos(req) - req.current_pos <= HOLD_MARGIN:
+            if Layer2._hold_pos(req) - req.current_pos <= Safety.hold_region():
                 # 締切間近でなお挿入不可: 保持の位置で止まれる速度を上限にして lane-drop 端の急停止を防ぐ（整列は続ける）
                 Layer2._hold_before_deadline(requester, req)
         # 要求車が既に入った・要求が消えた後も、提供車に届いている情報が古いままのときは、その情報で譲る。
@@ -497,10 +496,10 @@ class Layer2:
         高い車の挿入を妨げる位置にいるか、締切前の保持の区間で高い車の入る場所の手前に止まれるときに下がる。止まった
         高い車の入る場所の手前で止まれず、自分の保持の位置がその 1 台分より先にある車は、下がらずに通り過ぎる。
         """
-        clearance = VEH_LENGTH + MIN_GAP + 2 * LC_SAFETY_MARGIN  # 1 台分（車長 ＋ minGap ＋ 余裕）
+        clearance = Safety.slot_length()  # 1 台分（車長 ＋ minGap ＋ 止まった車どうしの入れる車間）
         slot = high_hold - clearance  # 低い車が止まってよい一番前
-        can_stop = low_pos <= slot and low_speed**2 <= 2 * abs(MAX_DECEL) * (slot - low_pos)
-        reserved = can_stop and high_hold - low_pos <= HOLD_MARGIN
+        can_stop = Safety.can_stop_within(slot - low_pos, low_speed)
+        reserved = can_stop and high_hold - low_pos <= Safety.hold_region()
         front_gap = (low_pos - VEH_LENGTH) - high_pos - MIN_GAP  # 高い車の前端から低い車の後端まで（minGap 控除済み）
         if front_gap >= Safety.net_required(high_speed, low_speed):
             return reserved
@@ -539,14 +538,18 @@ class Layer2:
         """
         low_pos, high_pos = low_req.current_pos, high.lane_pos
         high_hold = high.hold_pos  # 高い車が保持で止まる位置
-        clearance = VEH_LENGTH + MIN_GAP + 2 * LC_SAFETY_MARGIN  # 1 台分（車長 ＋ minGap ＋ 余裕）
+        clearance = Safety.slot_length()  # 1 台分（車長 ＋ minGap ＋ 止まった車どうしの入れる車間）
         slot = high_hold - clearance  # 低い車が止まってよい一番前
         # 低い車が最大減速で slot の手前に止まれるか（止まれない車には位置を残させず、通り過ぎさせる）
-        can_stop = low_pos <= slot and low.speed**2 <= 2 * abs(MAX_DECEL) * (slot - low_pos)
-        reserved = can_stop and high_hold - low_pos <= HOLD_MARGIN
+        can_stop = Safety.can_stop_within(slot - low_pos, low.speed)
+        reserved = can_stop and high_hold - low_pos <= Safety.hold_region()
         if reserved:
             if MOTION_MODEL > 0:
-                low.propose("order", Safety.comfort_speed(slot - low_pos, 0.0), COMFORT_DECEL)
+                # 保持の位置で止まった高い車を前の車とみなし、協調車両の譲りと同じ式で下がる（止まると入れる車間が残る）。
+                # 止まれることは can_stop で確かめてあるので、足りなければ最大減速で slot の手前に止まる候補も出す
+                high_rear_gap = high_hold - VEH_LENGTH - MIN_GAP - low_pos
+                low.propose("order", Safety.make_room_speed(high_rear_gap, 0.0), COMFORT_DECEL)
+                low.propose("order", Safety.reaction_safe_speed(slot - low_pos, 0.0), abs(MAX_DECEL))
             else:
                 low.propose("order", math.sqrt(2 * HOLD_DECEL * max(slot - low_pos, 0.0)), abs(MAX_DECEL))
         front_gap = (low_pos - VEH_LENGTH) - high_pos - MIN_GAP  # 高い車の前端から低い車の後端まで（minGap 控除済み）
@@ -621,6 +624,10 @@ class Layer2:
         if current_net >= Safety.net_required(p.speed, r.speed) + extra:
             return  # 自分との隙間は足りている（extra: 要求車が前側の不足で後ろへ下がる分）
         p.yield_time += TIME_STEP
+        if MOTION_MODEL > 0:
+            # 要求車（前側の不足で下がる分 extra だけ後ろにいるとみなす）を前の車とみなし、入れる車間より広い車間へ下がる
+            p.propose("yield", Safety.make_room_speed(current_net - extra, r.speed), COMFORT_DECEL)
+            return
         target = max(r.speed - YIELD_DELTA, YIELD_MIN_RATIO * r.speed, 0.0)
         p.propose("yield", target, YIELD_DECEL)
 
@@ -634,6 +641,18 @@ class Layer2:
         譲りは入る場所の手前で止まるところまでなので、走行中の要求車への譲りの時間上限（YIELD_MAX_DURATION）は当てない。
         """
         if requester.lane_pos is None or provider.lane_pos is None:
+            return
+        if MOTION_MODEL > 0:
+            # 止まった要求車を前の車とみなし、協調車両の譲りと同じ式で下がる。新しく役を受けた車は、反応の遅れのあと
+            # 快適な減速で止まって入れる車間を残せるときだけ譲る（RSU の選び方と同じ式。止まれなければ通り過ぎる）
+            gap = requester.lane_pos - VEH_LENGTH - MIN_GAP - provider.lane_pos
+            if provider.yield_for != requester.id:
+                if gap - Safety.yield_stop_distance(provider.speed) < Safety.net_required(0.0, 0.0):
+                    return
+                provider.yield_for = requester.id
+                provider.yield_time = 0.0
+            provider.propose("yield", Safety.make_room_speed(gap, 0.0), COMFORT_DECEL)
+            provider.propose("yield", Safety.reaction_safe_speed(gap, 0.0), abs(MAX_DECEL))
             return
         v_cap = Safety.stop_speed(Safety.stop_pos_behind(requester.lane_pos) - provider.lane_pos)
         if provider.yield_for != requester.id:
@@ -658,11 +677,16 @@ class Layer2:
         need = Safety.net_required(provider.speed, requester.speed) + front_short - current_net
         if need <= 0:
             return True  # 既に足りている（_provider_yield は何もしない）
-        follower = traci.vehicle.getFollower(provider.id, FRONT_YIELD_LOOKBACK)
+        lookback = Safety.leader_lookahead() if MOTION_MODEL > 0 else FRONT_YIELD_LOOKBACK
+        follower = traci.vehicle.getFollower(provider.id, lookback)
         if not follower or not follower[0]:
             return True
         follower_id, gap = follower
         v_f = get_veh_speed(follower_id)
+        if MOTION_MODEL > 0:
+            # 後ろの車がふだんの車間で付いてくるとき、下げ始める車間（control_speed の follow と同じ式）を超える分が余裕
+            safety_gap = max(Safety.follow_gap(v_f, provider.speed), Safety.net_required(v_f, provider.speed))
+            return bool(gap - safety_gap >= need)
         # control_speed と同じ安全車間（minGap 控除済みの車間に対する値）
         safety_gap = max(Safety.net_required(v_f, provider.speed), v_f * FOLLOW_TAU)
         return bool(gap - safety_gap >= need)
