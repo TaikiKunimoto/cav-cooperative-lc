@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<connections>
+    <connection from="KH_Rt6In" to="KH_ZoneA1" fromLane="0" toLane="0"/>
+    <connection from="KH_Rt6In" to="KH_ZoneA1" fromLane="1" toLane="1"/>
+    <connection from="KH_C2In" to="KH_ZoneA1" fromLane="0" toLane="2"/>
+    <connection from="KH_C2In" to="KH_ZoneA1" fromLane="1" toLane="3"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="0" toLane="0"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="1" toLane="1"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="2" toLane="2"/>
+    <connection from="KH_ZoneA1" to="KH_ZoneA2" fromLane="3" toLane="3"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="0" toLane="0"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="1" toLane="1"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="2" toLane="2"/>
+    <connection from="KH_ZoneA2" to="KH_ZoneB" fromLane="3" toLane="3"/>
+    <connection from="KH_ZoneA2" to="KH_ExitKosuge" fromLane="4" toLane="0"/>
+    <connection from="KH_ZoneB" to="KH_C2Out" fromLane="0" toLane="0"/>
+    <connection from="KH_ZoneB" to="KH_C2Out" fromLane="1" toLane="1"/>
+    <connection from="KH_ZoneB" to="KH_Rt6Out" fromLane="2" toLane="0"/>
+    <connection from="KH_ZoneB" to="KH_Rt6Out" fromLane="3" toLane="1"/>
+</connections>

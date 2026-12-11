@@ -1,0 +1,8 @@
+<!-- 板橋 JCT〜熊野町 JCT（首都高 C2 内回り・5号池袋線 上り）。経路は区間の外の車線変更なしで通れる組だけを環境（TraCI/v2/environment.py）で使う -->
+<routes>
+    <vType id="CAV" accel="2.6" decel="5.0" minGap="2.8" maxSpeed="27" length="5" speedFactor="1.0" speedDev="0.0"/>
+    <route id="IK_C2_to_C2" edges="IK_C2In IK_Zone IK_C2Out"/>
+    <route id="IK_C2_to_Rt5" edges="IK_C2In IK_Zone IK_Rt5Out"/>
+    <route id="IK_Rt5_to_C2" edges="IK_Rt5In IK_Zone IK_C2Out"/>
+    <route id="IK_Rt5_to_Rt5" edges="IK_Rt5In IK_Zone IK_Rt5Out"/>
+</routes>

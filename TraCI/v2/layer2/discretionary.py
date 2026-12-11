@@ -36,7 +36,7 @@ import sys
 
 from status.status import CarStatus
 from v2.comm import CommLayer
-from utils.traci_wrapper import get_edge_lane_number, get_lane_max_speed
+from utils.traci_wrapper import get_lane_max_speed
 from v2.constants import (
     DISCRETIONARY_LC,
     DLC_COOLDOWN,
@@ -51,6 +51,7 @@ from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
 from v2.snapshot import Snapshot
 from v2.v2_cav import V2CAV
+from v2.zone import Zone
 
 if "SUMO_HOME" in os.environ:
     tools = os.path.join(os.environ["SUMO_HOME"], "tools")
@@ -87,14 +88,16 @@ class DiscretionaryCounts:
 
 @dataclass(frozen=True)
 class LaneSpeeds:
-    """本線 edge の車線ごとの、縦位置の昇順の位置と速度の累積和（前方 DLC_LOOKAHEAD m の平均速度を引くため）。"""
+    """区間の車線ごとの、縦位置の昇順の位置と速度の累積和（前方 DLC_LOOKAHEAD m の平均速度を引くため）。"""
 
-    edge: str
+    edge: str  # 区間の名前（速度利得の積み上げを覚えるキー）
     positions: dict[int, list[float]]
     speed_prefix: dict[int, list[float]]
+    zone: Zone  # 前に車がいないときの制限速度を、その位置の SUMO の車線から引く
 
     @classmethod
-    def from_snapshot(cls, snap: Snapshot, lane_count: int) -> "LaneSpeeds":
+    def from_snapshot(cls, snap: Snapshot, zone: Zone) -> "LaneSpeeds":
+        lane_count = zone.lane_count
         positions: dict[int, list[float]] = {}
         prefix: dict[int, list[float]] = {}
         for lane in range(lane_count):
@@ -105,7 +108,7 @@ class LaneSpeeds:
             for _, v in pairs:
                 acc.append(acc[-1] + v)
             prefix[lane] = acc
-        return cls(edge=snap.mainlane_edge, positions=positions, speed_prefix=prefix)
+        return cls(edge=snap.mainlane_edge, positions=positions, speed_prefix=prefix, zone=zone)
 
     def ahead(self, lane: int, pos: float) -> float:
         """車線 lane の、縦位置 pos より前で pos + DLC_LOOKAHEAD m 以内を走る車の平均速度（いなければ制限速度）。"""
@@ -114,7 +117,7 @@ class LaneSpeeds:
         if hi > lo:
             acc = self.speed_prefix[lane]
             return (acc[hi] - acc[lo]) / (hi - lo)
-        return get_lane_max_speed(f"{self.edge}_{lane}")
+        return get_lane_max_speed(self.zone.lane_id_at(lane, pos))
 
 
 class Discretionary:
@@ -127,6 +130,7 @@ class Discretionary:
         snap: Snapshot,
         committed: dict[int, list[tuple[float, float]]],
         counts: DiscretionaryCounts,
+        zone: Zone,
         comm: CommLayer | None = None,
     ) -> int:
         """本線 edge の車の速度利得の積み上げを進め、任意の車線変更を判定して実行する。実行した数を返す（``counts`` に集計を足す）。
@@ -144,8 +148,8 @@ class Discretionary:
         for o in snap.obs.values():
             if o.is_obstacle and o.road == snap.mainlane_edge and o.lane is not None and o.lane_pos is not None:
                 obstacles.setdefault(o.lane, []).append(o.lane_pos)
-        lane_count = get_edge_lane_number(snap.mainlane_edge)
-        speeds = LaneSpeeds.from_snapshot(snap, lane_count)
+        lane_count = zone.lane_count
+        speeds = LaneSpeeds.from_snapshot(snap, zone)
         executed = 0
         for lane in range(lane_count):
             for vid in snap.lane_members.get(f"{snap.mainlane_edge}_{lane}", []):  # 縦位置の降順（前から）
@@ -229,9 +233,11 @@ class Discretionary:
             return None  # 条件 4: 要求車と、まだ済んでいない必須の操作を持つ車（要求が始まる前も）
         if any(not op.is_avoidance for op in veh.operations):
             return None  # 条件 4: 必須の車線変更・戻りを済ませた車（目標車線から出ると操作が未完了に戻る）
+        if veh.zone_lanes_here == 0:
+            return None  # 区間のつなぎ目（内部レーン）では SUMO が車線変更できない（複数の edge の区間のみ）
         assert veh.lane_pos is not None
         pos = veh.lane_pos
-        offsets = Discretionary._route_lane_offsets(veh, snap.mainlane_edge)
+        offsets = Discretionary._route_lane_offsets(veh)
         if lane not in offsets:
             return None
 
@@ -239,6 +245,9 @@ class Discretionary:
             return offsets.get(target, lane_count) + int(any(p > pos for p in obstacles.get(target, [])))
 
         for new_lane in candidates:
+            sumo_lane = veh.sumo_lane_for(new_lane)
+            if sumo_lane is None:
+                continue  # 今いる edge にその車線が無い（複数の edge の区間のみ）
             if needed(new_lane) > needed(lane):
                 continue  # 条件 3: 行き先までに要る車線変更が増える
             if veh.status is CarStatus.YIELDING:  # 条件 4: 譲っている提供車
@@ -251,7 +260,7 @@ class Discretionary:
                 continue
             if not Discretionary._insertion_ok(veh, new_lane, lane, committed):  # 条件 2
                 continue
-            traci.vehicle.changeLane(veh.id, new_lane, 0)
+            traci.vehicle.changeLane(veh.id, sumo_lane, 0)
             committed.setdefault(new_lane, []).append((pos, veh.speed))
             veh.discretionary_cooldown_until = snap.sim_time + DLC_COOLDOWN
             veh.speed_gain_left = veh.speed_gain_right = 0.0  # LC2013 の changed()
@@ -260,9 +269,9 @@ class Discretionary:
         return None
 
     @staticmethod
-    def _route_lane_offsets(veh: V2CAV, edge: str) -> dict[int, int]:
-        """車線ごとの「ルートを続けるのに要る車線変更の数」。同じ edge にいるあいだは最初に取った値を使う。"""
-        return veh.route_lane_offsets_on(edge)
+    def _route_lane_offsets(veh: V2CAV) -> dict[int, int]:
+        """区間の車線ごとの「ルートを続けるのに要る車線変更の数」（``V2CAV.route_lane_offsets_here``）。"""
+        return veh.route_lane_offsets_here()
 
     @staticmethod
     def _insertion_ok(veh: V2CAV, new_lane: int, lane: int, committed: dict[int, list[tuple[float, float]]]) -> bool:

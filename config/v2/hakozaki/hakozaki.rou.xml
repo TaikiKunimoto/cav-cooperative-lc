@@ -1,0 +1,10 @@
+<!-- 箱崎 JCT（首都高 6号向島線 下り）。経路は区間の外の車線変更なしで通れる組だけを環境（TraCI/v2/environment.py）で使う -->
+<routes>
+    <vType id="CAV" accel="2.6" decel="5.0" minGap="2.8" maxSpeed="27" length="5" speedFactor="1.0" speedDev="0.0"/>
+    <route id="HZ_Inner_to_6" edges="HZ_InnerRamp HZ_Zone HZ_Route6"/>
+    <route id="HZ_Inner_to_9L" edges="HZ_InnerRamp HZ_Zone HZ_Exit9L HZ_Route9"/>
+    <route id="HZ_Inner_to_9R" edges="HZ_InnerRamp HZ_Zone HZ_Exit9R HZ_Route9"/>
+    <route id="HZ_Outer_to_6" edges="HZ_OuterMain HZ_Zone HZ_Route6"/>
+    <route id="HZ_Outer_to_9L" edges="HZ_OuterMain HZ_Zone HZ_Exit9L HZ_Route9"/>
+    <route id="HZ_Outer_to_9R" edges="HZ_OuterMain HZ_Zone HZ_Exit9R HZ_Route9"/>
+</routes>

@@ -58,9 +58,48 @@ def _apply_constant_overrides(argv: list[str]) -> dict[str, float]:
 
 CONSTANT_OVERRIDES = _apply_constant_overrides(sys.argv[1:])
 
+# 環境の定義は定数の上書きを読むために先に import する（environment.py が束縛する定数は ACTIVATION_MARGIN だけ）
+from v2.environment import ENVIRONMENTS  # noqa: E402
+
+DEFAULT_ENV = "diverge"
+
+
+def _apply_environment_constants(argv: list[str]) -> dict[str, float]:
+    """``--env`` の環境が持つ定数の上書き（``Environment.constants``）を v2.constants に適用する。
+
+    ``--set`` で指定した名前は ``--set`` の値を優先する。不明な環境名は後の引数の検査で止めるので、ここでは何もしない。
+    """
+    name = DEFAULT_ENV
+    for i, arg in enumerate(argv):
+        if arg == "--env" and i + 1 < len(argv):
+            name = argv[i + 1]
+        elif arg.startswith("--env="):
+            name = arg[len("--env=") :]
+    env = ENVIRONMENTS.get(name)
+    if env is None:
+        return {}
+    applied: dict[str, float] = {}
+    for const, value in env.constants.items():
+        if (
+            const.startswith("_")
+            or not const.isupper()
+            or not hasattr(_constants, const)
+            or const == "ACTIVATION_MARGIN"
+        ):
+            sys.exit(
+                f"環境 {name} の constants に使えない名前 '{const}'（v2/constants.py の大文字名。ACTIVATION_MARGIN は不可）"
+            )
+        if const in CONSTANT_OVERRIDES:
+            continue
+        setattr(_constants, const, float(value))
+        applied[const] = float(value)
+    return applied
+
+
+ENVIRONMENT_CONSTANTS = _apply_environment_constants(sys.argv[1:])
+
 from v2.constants import ACTIVATION_MARGIN  # noqa: E402  上書き後に束縛する
 from v2.cosim import Ns3Link  # noqa: E402
-from v2.environment import ENVIRONMENTS  # noqa: E402
 from v2.obstacle import Obstacle  # noqa: E402
 from v2.policy import Policy  # noqa: E402
 from v2.simulation import OUTPUT_DIR, V2Simulation  # noqa: E402
@@ -86,7 +125,9 @@ def _get_options() -> tuple[optparse.Values, list[str]]:
     parser = optparse.OptionParser(
         usage="python -m v2 <seed> <inflow> <mlc_ratio> [--env NAME] [--obstacle L,P,T] [--policy P] [--nogui]"
     )
-    parser.add_option("--env", dest="env", default="diverge", help="evaluation environment name (default: diverge)")
+    parser.add_option(
+        "--env", dest="env", default=DEFAULT_ENV, help=f"evaluation environment name (default: {DEFAULT_ENV})"
+    )
     parser.add_option(
         "--obstacle", dest="obstacle", default=None, help="dynamic obstacle as 'lane,pos,time' (突発障害物)"
     )
@@ -174,6 +215,8 @@ if __name__ == "__main__":
     if CONSTANT_OVERRIDES:
         filename += "_set-" + "-".join(f"{k}{v:g}" for k, v in CONSTANT_OVERRIDES.items())
         print(f"[v2] constant overrides: {CONSTANT_OVERRIDES}")
+    if ENVIRONMENT_CONSTANTS:
+        print(f"[v2] environment constants ({env.name}): {ENVIRONMENT_CONSTANTS}")
     # track_deadline_achievement=True: 提案手法は締切達成率（必須LC完了率）を中核指標としてCSV出力する
     stats = SimulationStatistics(filename=filename, output_dir=OUTPUT_DIR, track_deadline_achievement=True)
 

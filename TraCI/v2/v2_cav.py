@@ -52,6 +52,7 @@ from v2.constants import (
 from v2.layer2.safety import Safety
 from v2.lc_request import LCOperation, LCRequest
 from v2.speed import RuleTrace, SpeedArbiter, SpeedCandidate
+from v2.zone import Zone
 
 if TYPE_CHECKING:
     from simulationStatistics.simulation_statistics import SimulationStatistics
@@ -96,10 +97,14 @@ class V2CAV(BaseModel):
     # 提案と同じ「締切付き要求が発生してから行動を開始する」情報タイミングに揃えるための制約。
     mlc_notice_at_activation: bool = False
     lc_unlocked: bool = False  # off-late の解禁を一度だけ行うためのフラグ
+    # 位置（区間の中では区間の座標: road=区間の名前、lane=区間の車線番号、lane_pos=区間の始まりからの縦位置。v2/zone.py）
     road: str | None = None
-    lane_id: str | None = None
+    lane_id: str | None = None  # SUMO の車線 ID（区間の中でも SUMO の値。制限速度を引くのに使う）
     lane: int | None = None
     lane_pos: float | None = None
+    sumo_road: str | None = None  # SUMO の edge ID（区間の中でも SUMO の値）
+    zone_lane_offset: int = 0  # 区間の車線番号 − SUMO の車線番号
+    zone_lanes_here: int = 0  # 今いる区間の edge の車線数（区間の外とつなぎ目の内部レーンでは 0＝車線変更を命じない）
     pos_x: float | None = None
     pos_y: float | None = None
     speed: float = 0.0
@@ -352,11 +357,16 @@ class V2CAV(BaseModel):
             op.hold_time, op.hold_pos = self.sim_time, self.lane_pos
         op.hold_steps += 1
 
-    def route_lane_offsets_on(self, edge: str) -> dict[int, int]:
-        """車線ごとの「ルートを続けるのに要る車線変更の数」（getBestLanes）。同じ edge にいるあいだは最初に取った値を使う。"""
-        if self.route_lane_offsets_edge != edge:
-            self.route_lane_offsets = get_veh_best_lane_offsets(self.id)
-            self.route_lane_offsets_edge = edge
+    def route_lane_offsets_here(self) -> dict[int, int]:
+        """区間の車線ごとの「ルートを続けるのに要る車線変更の数」（getBestLanes）。同じ SUMO の edge にいるあいだは
+        最初に取った値を使う。
+
+        getBestLanes は今いる edge の SUMO の車線番号で返すので、区間の車線番号に直して覚える（edge 1 本の区間では同じ値）。
+        """
+        if self.route_lane_offsets_edge != self.sumo_road:
+            offset = self.zone_lane_offset
+            self.route_lane_offsets = {lane + offset: n for lane, n in get_veh_best_lane_offsets(self.id).items()}
+            self.route_lane_offsets_edge = self.sumo_road
         return self.route_lane_offsets
 
     def off_route_without_operation(self, edge: str) -> bool:
@@ -366,9 +376,11 @@ class V2CAV(BaseModel):
         """
         if self.is_obstacle or self.road != edge or self.lane is None:
             return False
+        if self.zone_lanes_here == 0:
+            return False  # edge のつなぎ目の内部レーン（getBestLanes の車線番号を区間に直せない）
         if self.active_operation() is not None:
             return False  # 待っている操作がある（その操作が車線を決める）
-        return self.route_lane_offsets_on(edge).get(self.lane, 0) > 0
+        return self.route_lane_offsets_here().get(self.lane, 0) > 0
 
     def active_operation(self) -> LCOperation | None:
         """未完了（is_done が False）の操作のうち、最も deadline が近いものを返す（なければ None）。
@@ -478,22 +490,38 @@ class V2CAV(BaseModel):
         traci.vehicle.setSpeed(self.id, 0.0)
 
     # --- 状態観測 ---
-    def update_self_observation(self) -> None:
-        """毎step、自車の観測値を traci から取得して自身を更新する。"""
+    def update_self_observation(self, zone: Zone) -> None:
+        """毎step、自車の観測値を traci から取得して自身を更新する。区間の中の位置は区間の座標に直す（v2/zone.py）。"""
         self.sim_time = get_sim_time()
         pos = get_veh_pos(self.id)
         self.pos_x, self.pos_y = pos[0], pos[1]
-        self.lane_pos = get_veh_lane_position(self.id)
+        lane_pos = get_veh_lane_position(self.id)
         self.speed = get_veh_speed(self.id)
         self.speed_history.append(self.speed)
-        self.road = get_veh_road_id(self.id)
-        self.lane = get_veh_lane_index(self.id)
+        road = get_veh_road_id(self.id)
+        lane = get_veh_lane_index(self.id)
         self.lane_id = get_veh_lane_id(self.id)
+        self.sumo_road = road
+        located = zone.locate(road, lane, lane_pos, self.lane_id)
+        if located is None:
+            self.road, self.lane, self.lane_pos = road, lane, lane_pos
+            self.zone_lane_offset, self.zone_lanes_here = 0, 0
+        else:
+            self.road, self.lane, self.lane_pos = zone.name, located.lane, located.pos
+            self.zone_lane_offset, self.zone_lanes_here = located.lane_offset, located.lanes_here
         self.leader = get_veh_leader(self.id, _LOOKAHEAD)
         self.leader_distance = self.leader[1] if self.leader is not None else None
         self.leader_speed = get_veh_speed(self.leader[0]) if self.leader is not None else None
         self.leader_accel = get_veh_acceleration(self.leader[0]) if self.leader is not None else None
         self.speed_candidates.clear()
+
+    def sumo_lane_for(self, zone_lane: int) -> int | None:
+        """区間の車線 ``zone_lane`` の、今いる edge での SUMO の車線番号（changeLane に渡す値）。
+
+        区間の外・つなぎ目の内部レーンにいるとき、今の edge にその車線が無いときは None（車線変更を命じない）。
+        """
+        lane = zone_lane - self.zone_lane_offset
+        return lane if 0 <= lane < self.zone_lanes_here else None
 
     # --- 縦方向制御（car-following）: 候補を出すだけ。指令は apply_speed_command が 1 回だけ出す ---
     def propose(self, rule: str, target: float, decel: float, accel: float = MAX_ACCEL, tag: str = "") -> None:

@@ -165,6 +165,10 @@ class Layer2:
                 # （Tc > step のとき。古い要求の changeLane は車線数の少ない edge で例外になる）
                 continue
             target_lane = Safety.next_lane(req)
+            sumo_target = requester.sumo_lane_for(target_lane)
+            if sumo_target is None:
+                # 区間のつなぎ目（内部レーン）にいる、または今いる edge に目標の車線が無い（複数の edge の区間のみ）
+                continue
             check = Layer2._insertion_check_live(requester.id, requester.speed, target_lane < req.current_lane)
             # 加速の途中の合流車・障害物の手前の車は入らない（整列のために判定の結果だけ残す）
             resolved = (
@@ -173,7 +177,7 @@ class Layer2:
                 and Layer2._slot_free(committed, target_lane, req.current_pos, requester.speed)
             )
             if resolved:
-                traci.vehicle.changeLane(requester.id, target_lane, 0)
+                traci.vehicle.changeLane(requester.id, sumo_target, 0)
                 committed.setdefault(target_lane, []).append((req.current_pos, requester.speed))
                 changed.add(requester.id)
                 lc_count += 1

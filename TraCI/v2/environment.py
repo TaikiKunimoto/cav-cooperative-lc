@@ -11,9 +11,10 @@
 
 from typing import NamedTuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from v2.constants import ACTIVATION_MARGIN
+from v2.zone import ZoneEdge
 
 
 class Group(BaseModel):
@@ -44,8 +45,16 @@ class Environment(BaseModel):
 
     name: str
     sumocfg: str  # config パス（cwd=TraCI からの相対）
-    mainlane_edge: str  # 本線 edge（pos・締切の基準・lane_members のキー）
-    mainlane_length: float  # 本線長
+    # 調停区間の名前（pos・締切の基準・lane_members のキー）。edge 1 本の区間（zone_edges を空にする）では、その edge の ID
+    mainlane_edge: str
+    mainlane_length: float  # 区間の長さ（道路網から測った長さと実行開始時に照合する）
+    # 区間を作る edge の並び（v2/zone.py）。空なら mainlane_edge の 1 本。複数の edge の区間では、締切・目標車線・縦位置は
+    # すべて区間の座標（区間の車線番号・区間の始まりからの縦位置）で与える
+    zone_edges: tuple[ZoneEdge, ...] = ()
+    # この環境だけで使う定数の上書き（v2/constants.py の名前 → 値）。起動時に --set より先に適用し、--set が優先する。
+    # 速度に合わせて決まる保持の距離 HOLD_MARGIN（最高速度から HOLD_DECEL で止まれる距離）のように、環境の形で値が
+    # 決まるものだけに使う
+    constants: dict[str, float] = Field(default_factory=dict)
     groups: tuple[Group, ...]
     # 本線 edge のうち終端で本線へ続くレーン（through 車が走り続けてよいレーン）。突発障害物の回避先の選択と、
     # 回避後に本線へ戻る操作の目標に使う（出口車線・加速車線は含めない）
@@ -246,4 +255,187 @@ WEAVE = Environment(
     ),
 )
 
-ENVIRONMENTS: dict[str, Environment] = {e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE)}
+# --- 実在の JCT（首都高）。道路網は OpenStreetMap から作った（config/v2/<env>/NOTICE.md。Map data © OpenStreetMap contributors,
+# ODbL 1.0）。左側通行（lane 0 = 左端）、制限速度 60 km/h。3 か所とも区間に入った時点で要求を出す。合流の加速（ramp_lanes）は
+# 使わない（合流の速度 MERGE_SPEED が制限速度より速い）。保持の距離 HOLD_MARGIN は、5 環境と同じく「最高速度から HOLD_DECEL で
+# 止まれる距離」を制限速度に当てはめた値 16.67²/(2·2.5)≈55.6 m を切り上げる。区間長と締切は道路網から測った長さ ---
+_JCT_CONSTANTS = {"HOLD_MARGIN": 56.0}
+
+# 箱崎 JCT（6号向島線 下り）: C1 内回りからのランプ（2 車線、40 km/h）が左、C1 外回りからの本線（2 車線）が右で並んで 4 車線の区間
+# HZ_Zone（153.52 m）になり、区間の終わりで lane0 → 9号（左の分岐）、lane1・2 → 6号、lane3 → 9号（右の分岐）に分かれる。
+# 合流点の手前でランプが本線と並走する部分は別の edge なので、そこでは車線を移れない。
+# 行き先は来た側の 2 車線の中で決まる（首都高の案内）: ランプ側は lane0 = 9号・lane1 = 6号、本線側は lane2 = 6号・lane3 = 9号。
+# 必須LC は来た側の 2 車線の中の 1 回。入る車線ごとにグループを分け、もう行き先の車線にいる車は必須LC を持たない ---
+_HZ_LENGTH = 153.52
+# 行き先 9号のグループ（ランプ側の左・本線側の右）の重み。令和 3 年度道路交通センサスの区間交通量から，分岐の前（65,343 台/日）
+# と分岐の後の 6号（50,492 台/日）の差を 9号へ分かれる台数として，6号 : 9号 ≈ 77 : 23（時間帯でも 75〜77 : 23〜25）。
+# 0.3 にすると，through・必須LC のどちらでも 9号の割合が 0.6 / 2.6 ≈ 23%（入る道の比 50 : 50 は変えない）
+_HZ_W9 = 0.3
+HAKOZAKI = Environment(
+    name="hakozaki",
+    sumocfg="../config/v2/hakozaki/hakozaki.sumocfg",
+    mainlane_edge="HZ_Zone",
+    mainlane_length=_HZ_LENGTH,
+    through_lanes=(1, 2),  # 6号向島線へ続く車線
+    request_at_entry=True,
+    constants=_JCT_CONSTANTS,
+    groups=(
+        # 必須LC なし（入った車線が行き先の車線）
+        Group(name="inner_9", route="HZ_Inner_to_9L", weight=_HZ_W9, depart_edge="HZ_InnerRamp", depart_lanes=(0,)),
+        Group(name="inner_6", route="HZ_Inner_to_6", weight=1.0, depart_edge="HZ_InnerRamp", depart_lanes=(1,)),
+        Group(name="outer_6", route="HZ_Outer_to_6", weight=1.0, depart_edge="HZ_OuterMain", depart_lanes=(0,)),
+        Group(name="outer_9", route="HZ_Outer_to_9R", weight=_HZ_W9, depart_edge="HZ_OuterMain", depart_lanes=(1,)),
+        # 必須LC（来た側の 2 車線の中で 1 回）
+        Group(
+            name="inner_to_6",
+            route="HZ_Inner_to_6",
+            weight=1.0,
+            target_lane=1,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_InnerRamp",
+            depart_lanes=(0,),
+        ),
+        Group(
+            name="inner_to_9",
+            route="HZ_Inner_to_9L",
+            weight=_HZ_W9,
+            target_lane=0,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_InnerRamp",
+            depart_lanes=(1,),
+        ),
+        Group(
+            name="outer_to_9",
+            route="HZ_Outer_to_9R",
+            weight=_HZ_W9,
+            target_lane=3,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_OuterMain",
+            depart_lanes=(0,),
+        ),
+        Group(
+            name="outer_to_6",
+            route="HZ_Outer_to_6",
+            weight=1.0,
+            target_lane=2,
+            deadline_pos=_HZ_LENGTH,
+            depart_edge="HZ_OuterMain",
+            depart_lanes=(1,),
+        ),
+    ),
+)
+
+# 板橋 JCT〜熊野町 JCT（C2 内回り・5号池袋線 上り）: C2 内回り（2 車線）が左、5号上り（2 車線）が右で合流して 4 車線の区間
+# IK_Zone（529.50 m）になり、区間の終わりで lane0・1 → 5号上り（都心方面）、lane2・3 → C2 内回り（山手トンネル方面）に分かれる。
+# 行き先を変えない C2 と 5号の車が互いに 2 車線を横切る（交差の形）。必須LC の目標は行き先の 2 車線のうち近い方 ---
+_IK_LENGTH = 529.50
+ITABASHI = Environment(
+    name="itabashi",
+    sumocfg="../config/v2/itabashi/itabashi.sumocfg",
+    mainlane_edge="IK_Zone",
+    mainlane_length=_IK_LENGTH,
+    through_lanes=(0, 1, 2, 3),  # 分岐の両側とも本線
+    request_at_entry=True,
+    constants=_JCT_CONSTANTS,
+    groups=(
+        Group(name="c2_to_rt5", route="IK_C2_to_Rt5", weight=1.0, depart_edge="IK_C2In"),
+        Group(name="rt5_to_c2", route="IK_Rt5_to_C2", weight=1.0, depart_edge="IK_Rt5In"),
+        # C2 → C2（lane0・1 → lane2 へ 1〜2 回）、5号 → 5号（lane2・3 → lane1 へ 1〜2 回）
+        Group(
+            name="c2_to_c2",
+            route="IK_C2_to_C2",
+            weight=1.0,
+            target_lane=2,
+            deadline_pos=_IK_LENGTH,
+            depart_edge="IK_C2In",
+        ),
+        Group(
+            name="rt5_to_rt5",
+            route="IK_Rt5_to_Rt5",
+            weight=1.0,
+            target_lane=1,
+            deadline_pos=_IK_LENGTH,
+            depart_edge="IK_Rt5In",
+        ),
+    ),
+)
+
+# 堀切 JCT〜小菅 JCT（C2 内回り、小菅出口を含む）: 6号向島線（2 車線）が左、C2 内回り（2 車線）が右で合流して 4 車線になり、
+# その先で右に小菅出口の減速車線が加わり、小菅 JCT で lane0・1 → C2 内回り（江北 JCT 方面）、lane2・3 → 6号三郷線に分かれる。
+# 区間は 3 本の edge の連なり: KH_ZoneA1（4 車線）→ KH_ZoneA2（5 車線。lane 4 が減速車線で、その終わりで小菅出口へ分かれる）
+# → KH_ZoneB（4 車線）。減速車線は上流からつながらず、lane 3 から移って入る（KH_ZoneA1 にいるあいだは移れない）。
+# 行き先を変えない 6号と C2 の車が互いに 2 車線を横切る（交差の形）。小菅出口へ行く車の締切は KH_ZoneA2 の終わり ---
+_KH_LENGTH = 579.35  # KH_ZoneA1 134.92 ＋ つなぎ目 8.0 ＋ KH_ZoneA2 104.74 ＋ つなぎ目 3.0 ＋ KH_ZoneB 328.69
+_KH_EXIT = 247.66  # KH_ZoneA2 の終わり（小菅出口の分岐）
+# 小菅出口へ行くグループの重み。令和 3 年度道路交通センサスの区間交通量で，出口の前（70,260 台/日）と後（68,188 台/日）の差は
+# 区間の 2.9%（7〜18 時台は 3.2〜3.7%）。0.08 にすると，出口の割合は f · 0.16 / 2.16（f 0.2 / 0.4 / 0.6 で 1.5 / 3.0 / 4.4%）
+_KH_W_EXIT = 0.08
+KOSUGE = Environment(
+    name="kosuge",
+    sumocfg="../config/v2/kosuge/kosuge.sumocfg",
+    mainlane_edge="KH_Zone",
+    mainlane_length=_KH_LENGTH,
+    zone_edges=(ZoneEdge(edge="KH_ZoneA1"), ZoneEdge(edge="KH_ZoneA2"), ZoneEdge(edge="KH_ZoneB")),
+    through_lanes=(0, 1, 2, 3),  # 分岐の両側とも本線
+    request_at_entry=True,
+    constants=_JCT_CONSTANTS,
+    groups=(
+        Group(name="rt6_to_c2", route="KH_Rt6_to_C2", weight=1.0, depart_edge="KH_Rt6In"),
+        Group(name="c2_to_rt6", route="KH_C2_to_Rt6", weight=1.0, depart_edge="KH_C2In"),
+        # 6号 → 6号三郷線（lane0・1 → lane2 へ 1〜2 回）、C2 → C2（lane2・3 → lane1 へ 1〜2 回）
+        Group(
+            name="rt6_to_rt6",
+            route="KH_Rt6_to_Rt6",
+            weight=1.0,
+            target_lane=2,
+            deadline_pos=_KH_LENGTH,
+            depart_edge="KH_Rt6In",
+        ),
+        Group(
+            name="c2_to_c2",
+            route="KH_C2_to_C2",
+            weight=1.0,
+            target_lane=1,
+            deadline_pos=_KH_LENGTH,
+            depart_edge="KH_C2In",
+        ),
+        # 小菅出口（減速車線 lane4 へ。6号からは 3〜4 回、C2 からは 1〜2 回）
+        Group(
+            name="rt6_to_exit",
+            route="KH_Rt6_to_Exit",
+            weight=_KH_W_EXIT,
+            target_lane=4,
+            deadline_pos=_KH_EXIT,
+            depart_edge="KH_Rt6In",
+        ),
+        Group(
+            name="c2_to_exit",
+            route="KH_C2_to_Exit",
+            weight=_KH_W_EXIT,
+            target_lane=4,
+            deadline_pos=_KH_EXIT,
+            depart_edge="KH_C2In",
+        ),
+    ),
+)
+
+# --- 検査用（評価には使わない）: weave2 の WeaveZone を 300 m の位置で WeaveZoneA・WeaveZoneB の 2 本に切った道路網
+# （tests/zone/weave2_split）。区間の連なり（v2/zone.py）で edge をまたぐ処理が、weave2 とほぼ同じ結果になることを確かめる。
+# 区間の長さと締切は、つなぎ目の内部レーン（0.1 m）の分だけ weave2 より長い ---
+_WEAVE2_SPLIT_LENGTH = 610.1
+WEAVE2_SPLIT = WEAVE2.model_copy(
+    update={
+        "name": "weave2_split",
+        "sumocfg": "../tests/zone/weave2_split/weave2_split.sumocfg",
+        "zone_edges": (ZoneEdge(edge="WeaveZoneA"), ZoneEdge(edge="WeaveZoneB")),
+        "mainlane_length": _WEAVE2_SPLIT_LENGTH,
+        "groups": tuple(
+            g.model_copy(update={"deadline_pos": _WEAVE2_SPLIT_LENGTH}) if g.deadline_pos is not None else g
+            for g in WEAVE2.groups
+        ),
+    }
+)
+
+ENVIRONMENTS: dict[str, Environment] = {
+    e.name: e for e in (DIVERGE, MERGE, STRAIGHT, WEAVE2, WEAVE, HAKOZAKI, ITABASHI, KOSUGE, WEAVE2_SPLIT)
+}
