@@ -352,9 +352,8 @@ class Layer2:
 
     @staticmethod
     def _hold_pos(req: LCRequest) -> float:
-        """要求車が保持で止まる位置。前端が行ける最後の位置（``LCRequest.end_pos``: 締切か、HOLD_BEHIND_OBSTACLE の
-        ときは自分の車線の前の障害物の後端の minGap 手前の近い方）の HOLD_END_MARGIN 手前。締切は車線のつながりの端と
-        重なるので、端に着く前に止める。"""
+        """要求車が保持で止まる位置。前端が行ける最後の位置（``LCRequest.end_pos``: 締切か、自分の車線の前の障害物の
+        後端の minGap 手前の近い方）の HOLD_END_MARGIN 手前。締切は車線のつながりの端と重なるので、端に着く前に止める。"""
         return req.end_pos - HOLD_END_MARGIN
 
     @staticmethod

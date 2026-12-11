@@ -26,7 +26,6 @@ from v2.constants import (
     MIN_GAP,
     MOTION_MODEL,
     SIMPLE_PAIR,
-    STAGE_HOLD,
     VEH_LENGTH,
     YIELD_DECEL,
     YIELD_MIN_SPEED,
@@ -229,14 +228,8 @@ class RSU:
         me = snap.obs[req.veh_id]
         v_req = me.speed
         need = Safety.net_required(v_req, v_req)
-        # 要求車の前端が行ける最後の位置: 車線の終わり（締切）か、自分の車線の前にある障害物の後端の minGap 手前の近い方
-        # （回避の締切は障害物の前端なので、障害物の車体の分だけ先になっている）。保持はその HOLD_END_MARGIN 手前。
-        dead_end = req.stage_deadline if STAGE_HOLD > 0 else req.deadline_pos
-        for o in snap.obs.values():
-            if o.is_obstacle and o.road == me.road and o.lane == me.lane and o.lane_pos is not None:
-                if o.lane_pos > req.current_pos:
-                    dead_end = min(dead_end, o.lane_pos - VEH_LENGTH - MIN_GAP)
-        hold = dead_end - HOLD_END_MARGIN
+        # 要求車の前端が行ける最後の位置（締切か、自分の車線の前の障害物の後端の minGap 手前の近い方。LCRequest.end_pos）
+        hold = req.end_pos - HOLD_END_MARGIN
 
         def gap_of(o: VehObs) -> float:
             assert o.lane_pos is not None

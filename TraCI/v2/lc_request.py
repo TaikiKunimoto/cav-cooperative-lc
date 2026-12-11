@@ -19,7 +19,6 @@ from status.status import CarAction
 from v2.constants import (
     ACTIVATION_MARGIN,
     COMFORT_DECEL,
-    HOLD_BEHIND_OBSTACLE,
     HOLD_DECEL,
     HOLD_END_MARGIN,
     MAX_ACCEL,
@@ -120,11 +119,10 @@ class LCRequest(BaseModel):
     @property
     def end_pos(self) -> float:
         """前端が行ける最後の位置: 締切（STAGE_HOLD のときは次の 1 段の締切）か、自分の車線の前の障害物の後端の
-        minGap 手前（HOLD_BEHIND_OBSTACLE のとき）の近い方。保持の位置はこの HOLD_END_MARGIN 手前。"""
+        minGap 手前の近い方（回避の締切は障害物の前端なので、障害物の車体の分だけ先になっている）。保持の位置
+        （締切の手前で止まって待つ位置）はこの HOLD_END_MARGIN 手前。協調車両の選び方・対向の順番・保持で同じ位置を使う。"""
         end = self.stage_deadline if STAGE_HOLD > 0 else self.deadline_pos
-        if HOLD_BEHIND_OBSTACLE > 0 and self.obstacle_end is not None:
-            end = min(end, self.obstacle_end)
-        return end
+        return end if self.obstacle_end is None else min(end, self.obstacle_end)
 
     @property
     def stage_deadline(self) -> float:
