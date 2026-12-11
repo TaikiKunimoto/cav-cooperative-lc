@@ -267,6 +267,10 @@ _JCT_CONSTANTS = {"HOLD_MARGIN": 56.0}
 # 行き先は来た側の 2 車線の中で決まる（首都高の案内）: ランプ側は lane0 = 9号・lane1 = 6号、本線側は lane2 = 6号・lane3 = 9号。
 # 必須LC は来た側の 2 車線の中の 1 回。入る車線ごとにグループを分け、もう行き先の車線にいる車は必須LC を持たない ---
 _HZ_LENGTH = 153.52
+# 行き先 9号のグループ（ランプ側の左・本線側の右）の重み。令和 3 年度道路交通センサスの区間交通量から，分岐の前（65,343 台/日）
+# と分岐の後の 6号（50,492 台/日）の差を 9号へ分かれる台数として，6号 : 9号 ≈ 77 : 23（時間帯でも 75〜77 : 23〜25）。
+# 0.3 にすると，through・必須LC のどちらでも 9号の割合が 0.6 / 2.6 ≈ 23%（入る道の比 50 : 50 は変えない）
+_HZ_W9 = 0.3
 HAKOZAKI = Environment(
     name="hakozaki",
     sumocfg="../config/v2/hakozaki/hakozaki.sumocfg",
@@ -277,10 +281,10 @@ HAKOZAKI = Environment(
     constants=_JCT_CONSTANTS,
     groups=(
         # 必須LC なし（入った車線が行き先の車線）
-        Group(name="inner_9", route="HZ_Inner_to_9L", weight=1.0, depart_edge="HZ_InnerRamp", depart_lanes=(0,)),
+        Group(name="inner_9", route="HZ_Inner_to_9L", weight=_HZ_W9, depart_edge="HZ_InnerRamp", depart_lanes=(0,)),
         Group(name="inner_6", route="HZ_Inner_to_6", weight=1.0, depart_edge="HZ_InnerRamp", depart_lanes=(1,)),
         Group(name="outer_6", route="HZ_Outer_to_6", weight=1.0, depart_edge="HZ_OuterMain", depart_lanes=(0,)),
-        Group(name="outer_9", route="HZ_Outer_to_9R", weight=1.0, depart_edge="HZ_OuterMain", depart_lanes=(1,)),
+        Group(name="outer_9", route="HZ_Outer_to_9R", weight=_HZ_W9, depart_edge="HZ_OuterMain", depart_lanes=(1,)),
         # 必須LC（来た側の 2 車線の中で 1 回）
         Group(
             name="inner_to_6",
@@ -294,7 +298,7 @@ HAKOZAKI = Environment(
         Group(
             name="inner_to_9",
             route="HZ_Inner_to_9L",
-            weight=1.0,
+            weight=_HZ_W9,
             target_lane=0,
             deadline_pos=_HZ_LENGTH,
             depart_edge="HZ_InnerRamp",
@@ -303,7 +307,7 @@ HAKOZAKI = Environment(
         Group(
             name="outer_to_9",
             route="HZ_Outer_to_9R",
-            weight=1.0,
+            weight=_HZ_W9,
             target_lane=3,
             deadline_pos=_HZ_LENGTH,
             depart_edge="HZ_OuterMain",
@@ -363,6 +367,9 @@ ITABASHI = Environment(
 # 行き先を変えない 6号と C2 の車が互いに 2 車線を横切る（交差の形）。小菅出口へ行く車の締切は KH_ZoneA2 の終わり ---
 _KH_LENGTH = 579.35  # KH_ZoneA1 134.92 ＋ つなぎ目 8.0 ＋ KH_ZoneA2 104.74 ＋ つなぎ目 3.0 ＋ KH_ZoneB 328.69
 _KH_EXIT = 247.66  # KH_ZoneA2 の終わり（小菅出口の分岐）
+# 小菅出口へ行くグループの重み。令和 3 年度道路交通センサスの区間交通量で，出口の前（70,260 台/日）と後（68,188 台/日）の差は
+# 区間の 2.9%（7〜18 時台は 3.2〜3.7%）。0.08 にすると，出口の割合は f · 0.16 / 2.16（f 0.2 / 0.4 / 0.6 で 1.5 / 3.0 / 4.4%）
+_KH_W_EXIT = 0.08
 KOSUGE = Environment(
     name="kosuge",
     sumocfg="../config/v2/kosuge/kosuge.sumocfg",
@@ -396,7 +403,7 @@ KOSUGE = Environment(
         Group(
             name="rt6_to_exit",
             route="KH_Rt6_to_Exit",
-            weight=1.0,
+            weight=_KH_W_EXIT,
             target_lane=4,
             deadline_pos=_KH_EXIT,
             depart_edge="KH_Rt6In",
@@ -404,7 +411,7 @@ KOSUGE = Environment(
         Group(
             name="c2_to_exit",
             route="KH_C2_to_Exit",
-            weight=1.0,
+            weight=_KH_W_EXIT,
             target_lane=4,
             deadline_pos=_KH_EXIT,
             depart_edge="KH_C2In",
