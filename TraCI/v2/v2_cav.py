@@ -33,6 +33,7 @@ from utils.traci_wrapper import (
 from v2.constants import (
     ACCEL_JERK,
     ACTIVATION_MARGIN,
+    COMFORT_DECEL,
     EMERGENCY_DECEL,
     FOLLOW_GAIN,
     FOLLOW_MIN_DECEL,
@@ -42,6 +43,7 @@ from v2.constants import (
     MAX_ACCEL,
     MAX_DECEL,
     MIN_GAP,
+    MOTION_MODEL,
     OBSTACLE_DECEL,
     SUMO_DEFAULT_LC_MODE,
     TIME_STEP,
@@ -49,7 +51,7 @@ from v2.constants import (
 )
 from v2.layer2.safety import Safety
 from v2.lc_request import LCOperation, LCRequest
-from v2.speed import SpeedArbiter, SpeedCandidate
+from v2.speed import RuleTrace, SpeedArbiter, SpeedCandidate
 
 if TYPE_CHECKING:
     from simulationStatistics.simulation_statistics import SimulationStatistics
@@ -60,6 +62,9 @@ if "SUMO_HOME" in os.environ:
 else:
     sys.exit("please declare environment variable 'SUMO_HOME'")
 import traci
+
+# 前の車を探す距離（MOTION_MODEL では式から決まる。Safety.leader_lookahead）
+_LOOKAHEAD: float = Safety.leader_lookahead() if MOTION_MODEL > 0 else LEADER_LOOKAHEAD
 
 
 class V2CAV(BaseModel):
@@ -78,7 +83,12 @@ class V2CAV(BaseModel):
     # 障害物（突発）: True の車は停止し続け、調停（要求・提供）から除外される。snapshot には載る（安全判定で回避）。
     is_obstacle: bool = False
     # 障害物として停車中の目標位置 [m]（減速して止まるまでの間だけ値を持ち、止まったら None。is_obstacle は減速中から True）
-    obstacle_stop_pos: float | None = None
+    obstacle_stop_pos: float | None = (
+        None  # 停止位置（区間の座標。obstacle_stop_offsets で今の edge の縦位置と比べる）
+    )
+    obstacle_stop_offsets: dict[str, float] | None = None  # edge → その始端の区間の座標
+    # True なら停止位置の手前で止まっても、前が空けば停止位置へ進む（区間の後ろに置く障害物。Obstacle.place）
+    obstacle_creep: bool = False
     # 非協調モード（--policy off / off-late）: True なら SUMO 標準制御（LC2013・Krauss）を無効化せず残す。
     # traci からの車線変更・速度指令は一切行わない前提（観測・締切判定の計測だけが動く）。
     sumo_default_control: bool = False
@@ -97,6 +107,9 @@ class V2CAV(BaseModel):
     leader_distance: float | None = None
     leader_speed: float | None = None
     leader_accel: float | None = None  # 先行車の直近 step の加速度 [m/s²]（減速中は負）
+    relax_leader: str | None = None  # MOTION_MODEL: 車間の緩和を数えている前の車
+    relax_start: float = 0.0  # その前の車になった時刻 [s]
+    relax_headway0: float = 0.0  # そのときの時間車頭 [s]（ここから TIME_HEADWAY へ戻す）
     length: float = 5.0
     status: CarStatus = CarStatus.NORMAL
     # この step の速度候補（追従 control_speed と Layer2 が積み、apply_speed_command が 1 つに決めて消費する）
@@ -158,6 +171,16 @@ class V2CAV(BaseModel):
         stats.calculate_vehicle_average_speed("", self.speed_history)
         self.record_deadline_outcome(stats, collided)
 
+    def counts_in_deadline_stats(self) -> bool:
+        """この車の操作を締切達成の集計と要求・失敗の個票に入れるか。障害物になった車は入れない。
+
+        障害物になった車は要求を出さず（``LCRequest.from_obs``）、調停の対象から外れる。故障や事故で止まった車の
+        車線変更は手法が果たすべき要求ではないので、母数からも外す（封鎖を必須LC車に当てる環境で、障害物の車自身の
+        要求が未完了として数えられないように）。障害物の計測の操作の個票（``ObstacleMetrics.op_rows``）には
+        is_obstacle を付けて残る。
+        """
+        return not self.is_obstacle
+
     def record_deadline_outcome(self, stats: "SimulationStatistics", collided: bool) -> None:
         """活性化した必須LC操作について、締切達成（完了数/要求数）を統計へ記録する（F3）。
 
@@ -168,7 +191,10 @@ class V2CAV(BaseModel):
         stuck で running のまま終わった車は完了せず要求のみ計上＝未完了（incomplete）として現れる
         （テレポート無効方針 §2.4.1 と整合）。出口時とシミュレーション終了時の双方から呼ばれ、
         出口/残存いずれの車も一度だけ計上される。
+        障害物になった車の操作は数えない（その車は要求を取り下げ、調停の対象から外れている。``counts_in_deadline_stats``）。
         """
+        if not self.counts_in_deadline_stats():
+            return
         requested = [op for op in self.operations if not op.is_avoidance and not op.is_return and op.activated]
         if requested:
             completed = sum(1 for op in requested if op.completed_in_time)
@@ -190,8 +216,10 @@ class V2CAV(BaseModel):
         回避操作（is_avoidance 列で判別）も同じ分類で記録する（Bシナリオの失敗の透明性）。
         phase: "exit"=範囲外へ退出した時点 / "end"=終了時に running のまま。分類は
         COLLIDED（衝突関与）／TIMEOUT_STUCK（終了時未完了＝立ち往生）／
-        EXITED_INCOMPLETE（未完了のまま退出。通常起きない計測異常の検知用）。
+        EXITED_INCOMPLETE（未完了のまま退出。通常起きない計測異常の検知用）。障害物になった車は出さない。
         """
+        if not self.counts_in_deadline_stats():
+            return []
         rows: list[dict[str, Any]] = []
         for op in self.operations:
             if not op.activated or op.is_return:
@@ -258,7 +286,10 @@ class V2CAV(BaseModel):
         を計算できるよう生値のまま出力する。未完了要求は completion_* が空欄になる。
         締切の手前で待った記録（hold_* / order_steps / min_speed / stopped_time）は ``record_wait_rule`` と
         ``update_request_speed`` が数えた値。非協調（Layer2 が動かない）では hold_steps・order_steps は 0。
+        障害物になった車は出さない。
         """
+        if not self.counts_in_deadline_stats():
+            return []
         rows: list[dict[str, Any]] = []
         for op in self.operations:
             if op.is_avoidance or op.is_return or not op.activated:
@@ -340,11 +371,15 @@ class V2CAV(BaseModel):
         return self.route_lane_offsets_on(edge).get(self.lane, 0) > 0
 
     def active_operation(self) -> LCOperation | None:
-        """未完了（is_done が False）の操作のうち、最も deadline が近いものを返す（なければ None）。"""
+        """未完了（is_done が False）の操作のうち、最も deadline が近いものを返す（なければ None）。
+
+        締切が同じなら回避操作を先にする（区間の後ろの障害物の回避は締切が区間の終端で、元の操作と同じになりうる。
+        回避で目標レーンを離れた車が元の目標レーンへ戻ろうとしないように）。
+        """
         pending = [op for op in self.operations if not op.is_done(self.lane, self.lane_pos)]
         if not pending:
             return None
-        return min(pending, key=lambda op: op.deadline_pos)
+        return min(pending, key=lambda op: (op.deadline_pos, not op.is_avoidance))
 
     def update_activation(self, mainlane_edge: str, margin: float = ACTIVATION_MARGIN) -> None:
         """各未達成操作が活性化窓に初めて入った時刻を記録する（早め固定活性化、操作ごとに一度だけ）。
@@ -380,14 +415,15 @@ class V2CAV(BaseModel):
             if op.completed_in_time or op.is_return:
                 continue
             if op.is_avoidance:
-                if op.is_done(self.lane, self.lane_pos):
+                # 区間の後ろの障害物は区間の中で通過を見られないので、避ける車線に着いたら達成とする
+                if op.is_done(self.lane, self.lane_pos) or (op.beyond_section and self.lane == op.target_lane):
                     op.completed_in_time = True
             elif op.reached_target_in_time(self.lane, self.lane_pos):
                 op.completed_in_time = True
                 op.completion_time = self.sim_time
                 op.completion_pos = self.lane_pos
 
-    def start_obstacle_stop(self, stop_pos: float) -> None:
+    def start_obstacle_stop(self, stop_pos: float, offsets: dict[str, float], creep: bool = False) -> None:
         """この車を障害物にするため、stop_pos で止まるよう減速を始める（調停から外し、車線変更を止める）。
 
         減速は毎 step、提案の車は ``control_speed`` の候補（規則 stopping）として、非協調の車は
@@ -395,16 +431,27 @@ class V2CAV(BaseModel):
         """
         self.is_obstacle = True
         self.obstacle_stop_pos = stop_pos
+        self.obstacle_stop_offsets = offsets
+        self.obstacle_creep = creep
         traci.vehicle.setLaneChangeMode(self.id, 0)
 
     def obstacle_brake_decel(self) -> float:
         """停車中の障害物が目標位置で止まる減速度（OBSTACLE_DECEL 以上、|MAX_DECEL| 以下。位置を越えていれば最大）。"""
-        if self.obstacle_stop_pos is None or self.lane_pos is None:
+        remaining = self.obstacle_remaining()
+        if remaining is None:
             return abs(MAX_DECEL)
-        remaining = self.obstacle_stop_pos - self.lane_pos
         if remaining <= 0:
             return abs(MAX_DECEL)
         return min(abs(MAX_DECEL), max(OBSTACLE_DECEL, self.speed**2 / (2 * remaining)))
+
+    def obstacle_remaining(self) -> float | None:
+        """停止位置までの残りの距離 [m]（区間の座標で比べる。今の edge が座標に無ければ None）。"""
+        if self.obstacle_stop_pos is None or self.lane_pos is None or self.obstacle_stop_offsets is None:
+            return None
+        off = self.obstacle_stop_offsets.get(self.road) if self.road is not None else None
+        if off is None:
+            return None
+        return self.obstacle_stop_pos - (off + self.lane_pos)
 
     def brake_as_obstacle(self) -> None:
         """停車中の障害物の速度を 1 step 分下げる（非協調の車用。提案の車は control_speed の候補が同じ減速を入れる）。"""
@@ -424,6 +471,8 @@ class V2CAV(BaseModel):
         """
         self.is_obstacle = True
         self.obstacle_stop_pos = None
+        self.obstacle_stop_offsets = None
+        self.obstacle_creep = False
         traci.vehicle.setSpeedMode(self.id, 0)
         traci.vehicle.setLaneChangeMode(self.id, 0)
         traci.vehicle.setSpeed(self.id, 0.0)
@@ -440,16 +489,16 @@ class V2CAV(BaseModel):
         self.road = get_veh_road_id(self.id)
         self.lane = get_veh_lane_index(self.id)
         self.lane_id = get_veh_lane_id(self.id)
-        self.leader = get_veh_leader(self.id, LEADER_LOOKAHEAD)
+        self.leader = get_veh_leader(self.id, _LOOKAHEAD)
         self.leader_distance = self.leader[1] if self.leader is not None else None
         self.leader_speed = get_veh_speed(self.leader[0]) if self.leader is not None else None
         self.leader_accel = get_veh_acceleration(self.leader[0]) if self.leader is not None else None
         self.speed_candidates.clear()
 
     # --- 縦方向制御（car-following）: 候補を出すだけ。指令は apply_speed_command が 1 回だけ出す ---
-    def propose(self, rule: str, target: float, decel: float, accel: float = MAX_ACCEL) -> None:
-        """この step の速度候補を 1 つ足す（規則名・目標速度・そこへ向かうときに許す減速度／加速度）。"""
-        self.speed_candidates.append(SpeedCandidate(rule=rule, target=target, decel=decel, accel=accel))
+    def propose(self, rule: str, target: float, decel: float, accel: float = MAX_ACCEL, tag: str = "") -> None:
+        """この step の速度候補を 1 つ足す（規則名・目標速度・そこへ向かうときに許す減速度／加速度・分かれ道の印）。"""
+        self.speed_candidates.append(SpeedCandidate(rule=rule, target=target, decel=decel, accel=accel, tag=tag))
 
     def control_speed(self) -> None:
         """前方車両との車間に応じた追従の候補（緊急・臨界・追従・制限速度）を出す。SUMO の安全制御は無効化済み。
@@ -468,13 +517,19 @@ class V2CAV(BaseModel):
             if self.obstacle_stop_pos is None:
                 traci.vehicle.setSpeed(self.id, 0.0)  # 停車し終えた障害物は止まり続ける（速度調停の対象外）
                 return
-            # 停車中: 目標位置で止まる減速を候補に足し、追従の候補と調停する（前が詰まれば追従が勝つ）
-            self.propose("stopping", 0.0, self.obstacle_brake_decel())
+            # 停車中: 目標位置で止まる減速を候補に足し、追従の候補と調停する（前が詰まれば追従が勝つ）。
+            # creep なら目標を「目標位置で OBSTACLE_DECEL で止まれる速度」にし、手前で止まっても前が空けば進む
+            target = 0.0
+            remaining = self.obstacle_remaining()
+            if self.obstacle_creep and remaining is not None and remaining > 0:
+                target = math.sqrt(2 * OBSTACLE_DECEL * remaining)
+            self.propose("stopping", target, self.obstacle_brake_decel())
         if self.lane_id is None:
             return
         speed_limit = get_lane_max_speed(self.lane_id)
         self.propose("limit", speed_limit, abs(MAX_DECEL))
         if self.leader is None or self.leader_speed is None or self.leader_distance is None:
+            self.relax_leader = None
             return
         gap, v, v_lead = self.leader_distance, self.speed, self.leader_speed
         speed_diff = v - v_lead
@@ -487,6 +542,16 @@ class V2CAV(BaseModel):
                 self.emergency_brake_counter += 1
                 self.propose(SpeedArbiter.EMERGENCY, v_lead, min(needed, EMERGENCY_DECEL))
                 return
+        if MOTION_MODEL > 0:
+            # ふだんの車間（時間車頭・快適な減速まで）と、安全に要る速度（反応の遅れ・最大減速まで）の 2 つ
+            if self.leader[0] != self.relax_leader:  # 前の車が替わった: そのときの時間車頭から戻し始める
+                self.relax_leader, self.relax_start = self.leader[0], self.sim_time
+                self.relax_headway0 = Safety.relax_start_headway(gap, v)
+            headway = Safety.relaxed_headway(self.relax_headway0, self.sim_time - self.relax_start)
+            self.propose("follow", min(speed_limit, Safety.comfort_speed(gap, v_lead, headway)), COMFORT_DECEL)
+            self.propose("safe", min(speed_limit, Safety.reaction_safe_speed(gap, v_lead)), abs(MAX_DECEL))
+            return
+        if speed_diff > 0:
             # 臨界制動バンド: 相対制動に必要な距離（＋固定 1 m ＋ 離散制御ラグ 0.2 s 分）を割り込んだら最大減速で前車速度へ
             braking_needed = (v**2 - v_lead**2) / (2 * abs(MAX_DECEL)) + 1.0 + 0.2 * v
             if gap < braking_needed:
@@ -520,6 +585,7 @@ class V2CAV(BaseModel):
             self.speed_rule = None
             return "none"
         next_speed, chosen = SpeedArbiter.choose(self.speed, self.speed_candidates)
+        RuleTrace.hit(f"speed:{chosen.rule}:{chosen.tag}" if chosen.tag else f"speed:{chosen.rule}")
         next_speed = min(next_speed, self.speed + self._accel_cap() * TIME_STEP)
         traci.vehicle.setSpeed(self.id, next_speed)
         self.speed_rule, self.speed_target, self.speed_next = chosen.rule, chosen.target, next_speed
@@ -529,6 +595,8 @@ class V2CAV(BaseModel):
     # --- 計算ヘルパ ---
     def _accel_cap(self) -> float:
         """この step に許す加速度の上限: 前 step の加速度（減速中なら 0）＋ ACCEL_JERK·Δt（MAX_ACCEL まで）。"""
+        if MOTION_MODEL > 0:
+            return MAX_ACCEL  # 加速の側の上げ方の上限は使わない
         a_prev = (self.speed_history[-1] - self.speed_history[-2]) / TIME_STEP if len(self.speed_history) >= 2 else 0.0
         return min(MAX_ACCEL, max(a_prev, 0.0) + ACCEL_JERK * TIME_STEP)
 

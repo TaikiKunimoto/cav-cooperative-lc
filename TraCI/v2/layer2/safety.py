@@ -8,16 +8,37 @@ import math
 
 from status.status import CarAction
 from v2.constants import (
+    ACTUATION_DELAY,
+    COMFORT_DECEL,
     DELAY,
     FRICTION_COEFFICIENT,
     HOLD_DECEL,
+    HOLD_MARGIN,
     LC_REACTION_LAG,
     LC_SAFETY_MARGIN,
+    MAX_ACCEL,
     MAX_DECEL,
+    MAX_SPEED,
     MIN_GAP,
+    MOTION_MODEL,
+    RELAX_TIME,
+    TIME_HEADWAY,
+    TIME_STEP,
     VEH_LENGTH,
 )
 from v2.lc_request import LCRequest
+
+# 反応の遅れ τr: 判定の step の次に指令が効き（1 step）、もう 1 step を安全側に足し、実車の加減速の遅れを足す
+REACTION_LAG: float = 2 * TIME_STEP + ACTUATION_DELAY
+if MOTION_MODEL > 0:
+    if not TIME_HEADWAY > REACTION_LAG:
+        raise ValueError(
+            f"TIME_HEADWAY は反応の遅れより長くする必要があります（TIME_HEADWAY={TIME_HEADWAY}, τr={REACTION_LAG}）"
+        )
+    if not 0 < COMFORT_DECEL <= abs(MAX_DECEL):
+        raise ValueError(
+            f"COMFORT_DECEL は 0 より大きく |MAX_DECEL| 以下にしてください（{COMFORT_DECEL}, {abs(MAX_DECEL)}）"
+        )
 
 
 class Safety:
@@ -47,8 +68,118 @@ class Safety:
         挿入判定・対向の 2 台の順番（Layer2）と追従（``V2CAV.control_speed`` の安全車間）がこの 1 本の定義を使う
         （層の間で安全の定義を食い違わせない）。
         """
+        if MOTION_MODEL > 0:
+            return Safety.insertion_gap(v_back, v_front)
         braking = max(0.0, (v_back**2 - v_front**2) / (2 * abs(MAX_DECEL)))
         return braking + v_back * LC_REACTION_LAG + LC_SAFETY_MARGIN
+
+    @staticmethod
+    def insertion_gap(v_back: float, v_front: float) -> float:
+        """MOTION_MODEL: 車線変更で入るのに要る車間（minGap 控除済み）。
+
+        後ろの車は車線変更に気づく前の 1 step に加速しているかもしれないので、その分 ``MAX_ACCEL·TIME_STEP`` を
+        後ろの車の速度に足し、反応の遅れ τr のあと |MAX_DECEL| で止まっても、|MAX_DECEL| で止まる前の車に追突しない車間::
+
+            u·τr + max(0, (u² − v_front²) / (2·|MAX_DECEL|))   （u = v_back + MAX_ACCEL·TIME_STEP）
+        """
+        u = v_back + MAX_ACCEL * TIME_STEP
+        return u * REACTION_LAG + max(0.0, (u**2 - v_front**2) / (2 * abs(MAX_DECEL)))
+
+    @staticmethod
+    def safe_speed(gap: float, v_front: float, lag: float, decel: float) -> float:
+        """MOTION_MODEL: 前の車が decel で止まっても、lag のあいだ進んでから decel で止まれば最小車間距離を残せる最大の速度。
+
+        v·lag + v²/(2·decel) ≦ gap + v_front²/(2·decel) を満たす最大の v（gap は minGap 控除済み。負なら 0 を返しうる）::
+
+            −decel·lag + √((decel·lag)² + v_front² + 2·decel·gap)
+        """
+        disc = (decel * lag) ** 2 + v_front**2 + 2 * decel * gap
+        if disc <= 0:
+            return 0.0
+        return max(0.0, -decel * lag + math.sqrt(disc))
+
+    @staticmethod
+    def comfort_speed(gap: float, v_front: float, headway: float = TIME_HEADWAY) -> float:
+        """MOTION_MODEL: ふだんの車間（時間車頭 headway・快適な減速 COMFORT_DECEL）を保つ速度。"""
+        return Safety.safe_speed(gap, v_front, headway, COMFORT_DECEL)
+
+    @staticmethod
+    def relax_start_headway(gap: float, speed: float) -> float:
+        """MOTION_MODEL: 前の車が替わったときの時間車頭の始まり: そのときの時間車頭（車間 ÷ 速度）を τr〜TIME_HEADWAY に収めた値。"""
+        if speed <= 0:
+            return TIME_HEADWAY
+        return min(TIME_HEADWAY, max(REACTION_LAG, gap / speed))
+
+    @staticmethod
+    def relaxed_headway(start: float, elapsed: float) -> float:
+        """MOTION_MODEL: 前の車が替わってから elapsed 秒の時間車頭（start から TIME_HEADWAY へ RELAX_TIME かけて直線で戻す）。"""
+        if RELAX_TIME <= 0 or elapsed >= RELAX_TIME:
+            return TIME_HEADWAY
+        return start + (TIME_HEADWAY - start) * max(0.0, elapsed) / RELAX_TIME
+
+    @staticmethod
+    def reaction_safe_speed(gap: float, v_front: float) -> float:
+        """MOTION_MODEL: 安全に要る速度の上限（反応の遅れ τr・最大減速 |MAX_DECEL|）。"""
+        return Safety.safe_speed(gap, v_front, REACTION_LAG, abs(MAX_DECEL))
+
+    @staticmethod
+    def make_room_speed(gap: float, v_front: float) -> float:
+        """MOTION_MODEL: 横の車線の車（協調車両から見た車線変更車両、整列する車線変更車両から見た目標車線の前の車）が
+        入れる車間を作る速度。挿入判定と同じく、気づく前の 1 step の加速の分を引き、時間車頭・快適な減速で数える。
+
+        こうして保つ車間は挿入判定の車間より必ず広い（TIME_HEADWAY > τr、COMFORT_DECEL ≦ |MAX_DECEL|）ので、
+        有限の時間で挿入判定を越える。
+        """
+        return max(0.0, Safety.comfort_speed(gap, v_front) - MAX_ACCEL * TIME_STEP)
+
+    @staticmethod
+    def follow_gap(v: float, v_front: float) -> float:
+        """MOTION_MODEL: 前の車（速度 v_front）にふだんの車間で付いていく車が、速度 v から下げ始める控除済みの車間
+        v·TIME_HEADWAY ＋ (v² − v_front²)/(2·COMFORT_DECEL)（``comfort_speed(gap, v_front) = v`` を gap について解いたもの）。"""
+        return v * TIME_HEADWAY + (v**2 - v_front**2) / (2 * COMFORT_DECEL)
+
+    @staticmethod
+    def hold_distance(v: float) -> float:
+        """MOTION_MODEL: 止まった前の車（保持の位置を含む）へ近づく車が、速度 v から下げ始める控除済みの距離
+        ``follow_gap(v, 0)``。"""
+        return Safety.follow_gap(v, 0.0)
+
+    @staticmethod
+    def yield_stop_distance(v: float) -> float:
+        """MOTION_MODEL: 協調車両に選ばれた車が、役を知ってから快適な減速で止まるまでに進む距離。挿入の判定と同じく、
+        知るまでの 1 step に最大加速度で上がりうる u = v ＋ MAX_ACCEL·TIME_STEP で、反応の遅れのあと止まる
+        u·REACTION_LAG ＋ u²/(2·COMFORT_DECEL)。"""
+        u = v + MAX_ACCEL * TIME_STEP
+        return u * REACTION_LAG + u**2 / (2 * COMFORT_DECEL)
+
+    @staticmethod
+    def leader_lookahead() -> float:
+        """MOTION_MODEL: 前の車を探す距離。最高速度で走る車の速度を、止まった前の車が変え始める距離（これより遠い車は
+        速度を変えない）: minGap ＋ ``hold_distance(MAX_SPEED)``。"""
+        return MIN_GAP + Safety.hold_distance(MAX_SPEED)
+
+    @staticmethod
+    def hold_region() -> float:
+        """締切前の保持と、対向の順番で位置を残すのを始める、保持の位置までの距離。MOTION_MODEL では前の車を探す
+        範囲と同じ式（最高速度の車が止まった前の車で速度を変え始める距離）、そうでなければ HOLD_MARGIN。"""
+        return Safety.leader_lookahead() if MOTION_MODEL > 0 else HOLD_MARGIN
+
+    @staticmethod
+    def slot_length() -> float:
+        """止まった車の後ろに、もう 1 台が止まって入れるだけの長さ（1 台分）: 車長 ＋ minGap ＋ 止まった車どうしの
+        入れる車間。MOTION_MODEL では ``net_required(0, 0)``、そうでなければ余裕 2·LC_SAFETY_MARGIN。"""
+        rest = Safety.net_required(0.0, 0.0) if MOTION_MODEL > 0 else 2 * LC_SAFETY_MARGIN
+        return VEH_LENGTH + MIN_GAP + rest
+
+    @staticmethod
+    def can_stop_within(gap: float, speed: float) -> bool:
+        """速度 speed の車が、最大減速で距離 gap の手前に止まれるか（gap ≧ 0 のときだけ）。MOTION_MODEL では反応の
+        遅れのあと（speed ≦ ``reaction_safe_speed(gap, 0)``）、そうでなければすぐに（speed² ≦ 2·|MAX_DECEL|·gap）。"""
+        if gap < 0.0:
+            return False
+        if MOTION_MODEL > 0:
+            return speed <= Safety.reaction_safe_speed(gap, 0.0)
+        return speed**2 <= 2 * abs(MAX_DECEL) * gap
 
     @staticmethod
     def stop_pos_behind(requester_pos: float) -> float:

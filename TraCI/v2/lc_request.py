@@ -9,12 +9,28 @@ route 名（r_exit/r_pass）には依存しない。
 
 合流ランプから続く車線（加速車線・補助車線）にいる要求車は、本線へ移る速度まで加速している途中なら ``accelerating`` を
 立てる。その間は Layer1 が提供車を割り当てず、Layer2 も車線変更しない（鍵は他の車の提供車選びに使われる）。
+次に入る車線の前方・締切の手前に障害物がいる要求車には ``blocked`` を立てる（障害物を越えるまで車線を移らない）。
+扱いは ``accelerating`` と同じで、そのうえ整列もしない（締切前の保持だけを続ける）。
 """
 
 from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction
-from v2.constants import ACTIVATION_MARGIN, HOLD_DECEL, HOLD_END_MARGIN, MAX_ACCEL, MERGE_SPEED, R
+from v2.constants import (
+    ACTIVATION_MARGIN,
+    COMFORT_DECEL,
+    HOLD_DECEL,
+    HOLD_END_MARGIN,
+    MAX_ACCEL,
+    MERGE_SPEED,
+    MOTION_MODEL,
+    TIME_HEADWAY,
+    OBSTACLE_BLOCK,
+    MIN_GAP,
+    R,
+    STAGE_HOLD,
+    VEH_LENGTH,
+)
 from v2.snapshot import Snapshot, VehObs
 
 
@@ -32,6 +48,8 @@ class LCOperation(BaseModel):
     target_lane: int
     deadline_pos: float  # 締切位置 D（回避操作では＝障害物位置）
     is_avoidance: bool = False  # True=突発障害物の回避（障害物 deadline_pos を通過したら完了）/ False=本来の目標
+    # True=区間の終端より先にある障害物の回避（deadline_pos＝区間の終端。避ける車線に着いたら締切達成に数える）
+    beyond_section: bool = False
     # True=障害物を回避した through 車が本線へ続くレーンへ戻る操作（締切＝本線 edge の終端）。達成率の統計には数えない
     is_return: bool = False
     activated: bool = False  # 活性化窓に初めて入ったら True（早め固定活性化、一度だけ）
@@ -88,6 +106,23 @@ class LCRequest(BaseModel):
     wait_time: float  # 活性化からの経過
     # 加速車線で本線へ移る速度まで加速している途中（提供車の割当も車線変更もまだしない。accelerating_to_merge）
     accelerating: bool = False
+    # 次に入る車線の前方・締切の手前に障害物がいる（障害物を越えるまで車線を移らない。blocked_by_obstacle）
+    blocked: bool = False
+    # 自分の車線の前にいる障害物の後端の minGap 手前（前端がそこより先へは行けない）。障害物が無ければ None
+    obstacle_end: float | None = None
+
+    @property
+    def defers_lane_change(self) -> bool:
+        """今は車線を移らない要求か（加速の途中か、障害物の手前）。提供車の割当・車線変更・対向の順番から外す。"""
+        return self.accelerating or self.blocked
+
+    @property
+    def end_pos(self) -> float:
+        """前端が行ける最後の位置: 締切（STAGE_HOLD のときは次の 1 段の締切）か、自分の車線の前の障害物の後端の
+        minGap 手前の近い方（回避の締切は障害物の前端なので、障害物の車体の分だけ先になっている）。保持の位置
+        （締切の手前で止まって待つ位置）はこの HOLD_END_MARGIN 手前。協調車両の選び方・対向の順番・保持で同じ位置を使う。"""
+        end = self.stage_deadline if STAGE_HOLD > 0 else self.deadline_pos
+        return end if self.obstacle_end is None else min(end, self.obstacle_end)
 
     @property
     def stage_deadline(self) -> float:
@@ -166,7 +201,12 @@ class LCRequest(BaseModel):
         if speed >= merge_speed:
             return False
         remaining = (req.deadline_pos - req.current_pos) - (req.remaining_k - 1) * R - HOLD_END_MARGIN
-        needed = (merge_speed**2 - speed**2) / (2 * MAX_ACCEL) + merge_speed**2 / (2 * HOLD_DECEL)
+        # MOTION_MODEL: 保持と同じ式で止まれる距離（Safety.hold_distance。safety が本モジュールを読むので式を直接書く）
+        if MOTION_MODEL > 0:
+            stop = merge_speed * TIME_HEADWAY + merge_speed**2 / (2 * COMFORT_DECEL)
+        else:
+            stop = merge_speed**2 / (2 * HOLD_DECEL)
+        needed = (merge_speed**2 - speed**2) / (2 * MAX_ACCEL) + stop
         return remaining >= needed
 
     @classmethod
@@ -176,13 +216,42 @@ class LCRequest(BaseModel):
         """スナップショット中の全車から、活性な必須LC要求のリストを生成する。
 
         ramp_lanes（合流ランプから続く車線）にいて、本線へ移る速度まで加速している途中の要求車は ``accelerating`` を立てる。
+        次に入る車線の前方・締切の手前に障害物がいる要求車は ``blocked`` を立てる（``blocked_by_obstacle``）。
         """
+        obstacles = cls.obstacle_positions(snap)
         requests: list[LCRequest] = []
         for o in snap.obs.values():
             req = cls.from_obs(o, snap.sim_time, snap.mainlane_edge, margin)
             if req is None:
                 continue
+            if cls.blocked_by_obstacle(req, obstacles):
+                req = req.model_copy(update={"blocked": True})
+            ahead = [p for p in obstacles.get(req.current_lane, []) if p > req.current_pos]
+            if ahead:
+                req = req.model_copy(update={"obstacle_end": min(ahead) - VEH_LENGTH - MIN_GAP})
             if req.current_lane in ramp_lanes and cls.accelerating_to_merge(req, o.speed, snap):
                 req = req.model_copy(update={"accelerating": True})
             requests.append(req)
         return requests
+
+    @staticmethod
+    def obstacle_positions(snap: Snapshot) -> dict[int, list[float]]:
+        """本線 edge の車線ごとの障害物（``is_obstacle``。停車に向けて減速している間も含む）の縦位置。"""
+        obstacles: dict[int, list[float]] = {}
+        for o in snap.obs.values():
+            if o.is_obstacle and o.road == snap.mainlane_edge and o.lane is not None and o.lane_pos is not None:
+                obstacles.setdefault(o.lane, []).append(o.lane_pos)
+        return obstacles
+
+    @staticmethod
+    def blocked_by_obstacle(req: "LCRequest", obstacles: dict[int, list[float]]) -> bool:
+        """次に入る車線（1 段先）の前方で、締切より手前に障害物がいるか（いれば障害物を越えるまで車線を移らない）。
+
+        入ると障害物の後ろになり、すぐに回避で出ることになる（車線を移ってすぐ戻る動きは現実の車にできない）。
+        障害物を越えれば、障害物から締切までのあいだで入る。障害物が締切より先なら妨げにならない。
+        要求は出したままにする（``blocked``）。締切前の保持が働き、障害物を越えたあとの残りの距離で止まれる速度で近づく。
+        """
+        if OBSTACLE_BLOCK >= 2 and req.remaining_k > 1:
+            return False  # 途中の車線へは入ってよい（入ったあとは回避の操作で封鎖の手前で目的地の側へ抜ける）
+        next_lane = req.current_lane + (1 if req.direction == CarAction.CHANGE_LEFT else -1)
+        return any(req.current_pos < p < req.deadline_pos for p in obstacles.get(next_lane, []))

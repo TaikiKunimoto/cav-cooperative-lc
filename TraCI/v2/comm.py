@@ -309,6 +309,7 @@ class CoopMessage:
     rear_ok: bool  # 同じく後続側の隙間が足りたか
     front_short: float  # 先行側の隙間の不足量 [m]（足りていれば 0）
     resolved: bool  # この step に車線変更を実行した
+    blocked: bool = False  # 次に入る車線の前方・締切の手前に障害物がいる（障害物を越えるまで移らない）
 
     @property
     def id(self) -> str:

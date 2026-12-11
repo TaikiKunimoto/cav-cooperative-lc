@@ -40,11 +40,11 @@ from v2.layer1.rsu import RSU, Assignment
 from v2.layer2.discretionary import Discretionary, DiscretionaryCounts
 from v2.layer2.pair_executor import Layer2
 from v2.lc_request import LCOperation, LCRequest
-from v2.obstacle import Obstacle
+from v2.obstacle import LaneContinuation, Obstacle
 from v2.obstacle_metrics import ObstacleMetrics
 from v2.policy import Policy
 from v2.snapshot import Snapshot
-from v2.speed import SpeedLog
+from v2.speed import RuleTrace, SpeedLog
 from v2.v2_cav import V2CAV
 
 if "SUMO_HOME" in os.environ:
@@ -112,11 +112,19 @@ class V2Simulation(BaseModel):
         obstacle_num_lanes = get_edge_lane_number(self.env.mainlane_edge) if self.obstacle is not None else 0
         obstacle_placed_pos: float | None = None
         obstacle_target_id: str | None = None  # 位置到達トリガで pos 手前から監視中の車（pos 到達で停止＝障害物化）
+        # 区間の終端より先に置く障害物は、障害物のレーンが終端で続く次の edge の車線の上に置く
+        obstacle_cont: LaneContinuation | None = None
         if self.obstacle is not None:
-            self.obstacle.validate_for(self.env.mainlane_edge, obstacle_num_lanes, self.env.mainlane_length)
+            if self.obstacle.beyond(self.env.mainlane_length):
+                obstacle_cont = LaneContinuation.of(self.env.mainlane_edge, self.obstacle.lane)
+            self.obstacle.validate_for(
+                self.env.mainlane_edge, obstacle_num_lanes, self.env.mainlane_length, obstacle_cont
+            )
         # 柱B-2: 障害物 run の方式間比較指標（観測のみ・挙動不変。sidecar CSV へ出力）
         obstacle_metrics = (
-            ObstacleMetrics(appear_time=self.obstacle.appear_time, obstacle_lane=self.obstacle.lane)
+            ObstacleMetrics(
+                appear_time=self.obstacle.appear_time, obstacle_lane=self.obstacle.lane, target_pos=self.obstacle.pos
+            )
             if self.obstacle is not None
             else None
         )
@@ -137,6 +145,7 @@ class V2Simulation(BaseModel):
         req_keys: dict[str, Key] = {}  # 各要求車が自分の要求から計算した調停の鍵（協調メッセージに載せる）
         # 上り・下り・車車間の通信（既定は理想通信＝遅延 0・ロス 0。ns-3 連携では ns-3 の受信で届く）
         comm = CommLayer.from_constants(self.seed) if link is None else CommLayer.external(self.seed)
+        RuleTrace.reset()
         speed_log = SpeedLog.from_env()  # V2_SPEED_LOG=<path> のときだけ全車の速度指令を記録する
         prev_lanes: LanePositions = {}  # 前 step の本線上の (車線, 縦位置)。現実性の検査に使う
         overlap_lc = 0  # 車体が重なる位置への車線変更の数（0 であるべき）
@@ -230,16 +239,29 @@ class V2Simulation(BaseModel):
             # --- 突発障害物（位置到達トリガ）。appear_time 以降、指定レーンで pos に到達した最初の車を停止＝障害物化 ---
             if self.obstacle is not None and obstacle_placed_pos is None and current_time >= self.obstacle.appear_time:
                 obstacle_target_id, obstacle_placed_pos = self.obstacle.place(
-                    active, self.env.mainlane_edge, obstacle_target_id
+                    active, self.env.mainlane_edge, obstacle_target_id, self.env.mainlane_length, obstacle_cont
                 )
                 if obstacle_metrics is not None and obstacle_placed_pos is not None:
                     obstacle_metrics.on_placed(obstacle_placed_pos, current_time)
-            # 障害物より後方・同一レーンの through 車に必須LC（回避）を動的付与＝エスカレーション（コア機構 §4）
-            if self.obstacle is not None and obstacle_placed_pos is not None:
+            # 障害物より後方・同一レーンの through 車に必須LC（回避）を動的付与＝エスカレーション（コア機構 §4）。
+            # 区間の中の障害物は配置の後から、区間の後ろの障害物は停車に向けた減速の開始から（escalation_front）
+            obstacle_front = (
+                self.obstacle.escalation_front(
+                    active,
+                    obstacle_target_id,
+                    obstacle_placed_pos,
+                    self.env.mainlane_edge,
+                    self.env.mainlane_length,
+                    obstacle_cont,
+                )
+                if self.obstacle is not None
+                else None
+            )
+            if self.obstacle is not None and obstacle_front is not None:
                 self.obstacle.escalate(
                     active,
                     self.env.mainlane_edge,
-                    obstacle_placed_pos,
+                    obstacle_front,
                     obstacle_num_lanes,
                     self.env.through_lanes,
                     self.env.mainlane_length,
@@ -391,6 +413,7 @@ class V2Simulation(BaseModel):
         print(f"Speed: emergency brake events (decel above |MAX_DECEL|): {self.emergency_brake_total}")
         rule_summary = ", ".join(f"{k}={v}" for k, v in sorted(self.speed_rule_counts.items()))
         print(f"Speed: rule counts (vehicle-steps): {rule_summary}")
+        print(f"Trace: branch and gate counts: {RuleTrace.summary()}")
         if not comm.is_ideal:
             print(f"Comm: {comm.summary_row()}")
         if speed_log is not None:
