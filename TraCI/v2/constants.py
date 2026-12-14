@@ -158,7 +158,7 @@ ACCEL_JERK: float = 2.5  # [m/s^3]
 # 1 で、追従・挿入判定・協調車両の減速・整列・保持・協調車両の選び方を、同じ 1 つの式から作る（0 は前の作り。比較用）。
 #   安全な速度 vsafe(車間, v前, τ, d) = −dτ + √((dτ)² + v前² + 2d·車間)（車間は minGap 控除済み。Krauss と同じ形）:
 #   前の車が d で止まっても、τ のあいだ進んでから d で止まれば最小車間距離を残せる最大の速度。
-#   - 安全: τ = 反応の遅れ τr（= 2·TIME_STEP + ACTUATION_DELAY）、d = |MAX_DECEL|
+#   - 安全: τ = 反応の遅れ τr（= TIME_STEP + ACTUATION_DELAY）、d = |MAX_DECEL|
 #   - ふだんの車間: τ = TIME_HEADWAY、d = COMFORT_DECEL（減速もここまで）
 #   - 挿入判定: 後ろの車が気づく前の 1 step に加速する分（MAX_ACCEL·TIME_STEP）を後ろの車の速度に足し、τr・|MAX_DECEL| で数える
 # 1 では ACCEL_JERK・LEADER_LOOKAHEAD・FOLLOW_*・LC_REACTION_LAG・LC_SAFETY_MARGIN（挿入判定）・YIELD_GAP_MARGIN を使わない。
