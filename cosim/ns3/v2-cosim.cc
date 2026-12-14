@@ -226,10 +226,11 @@ public:
     return tid;
   }
 
+  // groupByKind[k] is the groupcast address of MsgKind k (index 0 unused)
   void
-  Setup (Ipv4Address group, uint16_t port, RxCallback onRx)
+  Setup (const std::vector<Ipv4Address> &groupByKind, uint16_t port, RxCallback onRx)
   {
-    m_group = group;
+    m_groupByKind = groupByKind;
     m_port = port;
     m_onRx = std::move (onRx);
   }
@@ -260,7 +261,7 @@ public:
     payload[3] = static_cast<uint8_t> (msgId & 0xff);
     payload[4] = static_cast<uint8_t> (kind);
     Ptr<Packet> packet = Create<Packet> (payload.data (), static_cast<uint32_t> (payload.size ()));
-    m_socket->SendTo (packet, 0, InetSocketAddress (m_group, m_port));
+    m_socket->SendTo (packet, 0, InetSocketAddress (m_groupByKind.at (static_cast<size_t> (kind)), m_port));
   }
 
   void
@@ -329,7 +330,7 @@ private:
   }
 
   Ptr<Socket> m_socket;
-  Ipv4Address m_group;
+  std::vector<Ipv4Address> m_groupByKind;
   uint16_t m_port{8000};
   RxCallback m_onRx;
   std::string m_station;
@@ -352,14 +353,15 @@ public:
     Time maxLatency; // receptions later than this are not reported
   };
 
-  V2Cosim (const NodeContainer &pool, Ptr<Node> rsu, Ipv4Address group, uint16_t port, const Options &options)
+  V2Cosim (const NodeContainer &pool, Ptr<Node> rsu, const std::vector<Ipv4Address> &groupByKind, uint16_t port,
+           const Options &options)
       : m_options (options)
   {
     auto onRx = [this] (uint32_t msgId, MsgKind kind, const std::string &receiver) { OnRx (msgId, kind, receiver); };
     for (uint32_t i = 0; i < pool.GetN (); ++i)
       {
         Ptr<CosimApp> app = CreateObject<CosimApp> ();
-        app->Setup (group, port, onRx);
+        app->Setup (groupByKind, port, onRx);
         pool.Get (i)->AddApplication (app);
         app->SetStartTime (Seconds (0.0));
         m_apps.push_back (app);
@@ -370,7 +372,7 @@ public:
         m_free.push_back (i - 1); // hand out node 0 first
       }
     m_rsuApp = CreateObject<CosimApp> ();
-    m_rsuApp->Setup (group, port, onRx);
+    m_rsuApp->Setup (groupByKind, port, onRx);
     m_rsuApp->SetStation (kRsuId);
     rsu->AddApplication (m_rsuApp);
     m_rsuApp->SetStartTime (Seconds (0.0));
@@ -614,6 +616,8 @@ main (int argc, char *argv[])
   uint32_t camSize = 300;
   double maxLatencyMs = 1000.0;
   double altitude = 1.5;
+  double rsuAltitude = -1.0; // negative: same as altitude
+  bool perKindDestination = false;
   double maxLossDb = 150.0; // receivers beyond this path loss are skipped (parked pool nodes are far beyond it)
   std::string summaryFile;
 
@@ -656,7 +660,12 @@ main (int argc, char *argv[])
   cmd.AddValue ("camHz", "Background CAM-sized packets per vehicle and second (0 = off)", camHz);
   cmd.AddValue ("camSize", "Background packet size [bytes]", camSize);
   cmd.AddValue ("maxLatencyMs", "Receptions later than this are not reported [ms]", maxLatencyMs);
-  cmd.AddValue ("altitude", "Antenna height of vehicles and RSU [m]", altitude);
+  cmd.AddValue ("altitude", "Antenna height of vehicles (and of the RSU unless rsuAltitude is given) [m]", altitude);
+  cmd.AddValue ("rsuAltitude", "Antenna height of the RSU [m] (negative: same as altitude)", rsuAltitude);
+  cmd.AddValue ("perKindDestination",
+                "Send uplink, downlink, v2v and background messages to separate groupcast destinations, so that each "
+                "kind gets its own sidelink grant (false: all kinds share one destination and one grant)",
+                perKindDestination);
   cmd.AddValue ("maxLossDb", "The spectrum channel skips receivers with a larger path loss [dB]", maxLossDb);
   cmd.AddValue ("summaryFile", "Append the run summary to this file", summaryFile);
   cmd.AddValue ("slBearerActivationTime", "Sidelink bearer activation time", slBearersActivationTime);
@@ -700,7 +709,7 @@ main (int argc, char *argv[])
   allSlUes.Add (rsu);
   MobilityHelper mobility;
   mobility.Install (allSlUes);
-  rsu->GetObject<MobilityModel> ()->SetPosition (Vector (rsuX, rsuY, altitude));
+  rsu->GetObject<MobilityModel> ()->SetPosition (Vector (rsuX, rsuY, rsuAltitude < 0.0 ? altitude : rsuAltitude));
 
   // NR stack
   Ptr<NrPointToPointEpcHelper> epcHelper = CreateObject<NrPointToPointEpcHelper> ();
@@ -843,8 +852,46 @@ main (int argc, char *argv[])
   // IP stack and groupcast sidelink bearers
   InternetStackHelper internet;
   internet.Install (allSlUes);
-  uint32_t dstL2Id = 255;
-  Ipv4Address groupAddress4 ("225.0.0.0");
+  // destination per message kind. Shared (default): every kind goes to 225.0.0.0 / L2 id 255 and every node has one
+  // transmit and one receive bearer for it, so each node holds a single sidelink grant for all its messages.
+  // Per kind: uplink 225.0.0.0 / 255, downlink .1 / 256, v2v .2 / 257, background CAM .3 / 258. A node gets a transmit
+  // bearer only for the kinds it sends (vehicles: uplink, v2v and CAM if camHz > 0; RSU: downlink) and a receive
+  // bearer only for the kinds it uses (RSU: uplink; vehicles: downlink, v2v, CAM), so each kind a node sends has its
+  // own grant. The MAC looks for resources every slot for every transmit destination, so idle bearers are not free.
+  const uint32_t baseDstL2Id = 255;
+  const uint32_t baseGroup = Ipv4Address ("225.0.0.0").Get ();
+  std::vector<Ipv4Address> groupByKind (static_cast<size_t> (MsgKind::Cam) + 1, Ipv4Address (baseGroup));
+  NetDeviceContainer vehicleDevices;
+  for (uint32_t i = 0; i < poolSize; ++i)
+    {
+      vehicleDevices.Add (allSlUesNetDevices.Get (i));
+    }
+  NetDeviceContainer rsuDevices (allSlUesNetDevices.Get (poolSize));
+  struct BearerSpec
+  {
+    MsgKind kind;
+    NetDeviceContainer senders;
+    NetDeviceContainer receivers;
+  };
+  std::vector<BearerSpec> bearers;
+  if (perKindDestination)
+    {
+      bearers.push_back ({MsgKind::Uplink, vehicleDevices, rsuDevices});
+      bearers.push_back ({MsgKind::Downlink, rsuDevices, vehicleDevices});
+      bearers.push_back ({MsgKind::V2v, vehicleDevices, vehicleDevices});
+      if (camHz > 0.0)
+        {
+          bearers.push_back ({MsgKind::Cam, vehicleDevices, vehicleDevices});
+        }
+      for (const auto &b : bearers)
+        {
+          groupByKind[static_cast<size_t> (b.kind)] = Ipv4Address (baseGroup + static_cast<uint32_t> (b.kind) - 1);
+        }
+    }
+  else
+    {
+      bearers.push_back ({MsgKind::Uplink, allSlUesNetDevices, allSlUesNetDevices});
+    }
   uint16_t port = 8000;
   epcHelper->AssignUeIpv4Address (allSlUesNetDevices);
   Ipv4StaticRoutingHelper ipv4RoutingHelper;
@@ -853,11 +900,16 @@ main (int argc, char *argv[])
       Ptr<Ipv4StaticRouting> routing = ipv4RoutingHelper.GetStaticRouting (allSlUes.Get (u)->GetObject<Ipv4> ());
       routing->SetDefaultRoute (epcHelper->GetUeDefaultGatewayAddress (), 1);
     }
-  Ptr<LteSlTft> tft =
-      Create<LteSlTft> (LteSlTft::Direction::TRANSMIT, LteSlTft::CommType::GroupCast, groupAddress4, dstL2Id);
-  nrSlHelper->ActivateNrSlBearer (slBearersActivationTime, allSlUesNetDevices, tft);
-  tft = Create<LteSlTft> (LteSlTft::Direction::RECEIVE, LteSlTft::CommType::GroupCast, groupAddress4, dstL2Id);
-  nrSlHelper->ActivateNrSlBearer (slBearersActivationTime, allSlUesNetDevices, tft);
+  for (const auto &b : bearers)
+    {
+      Ipv4Address group = groupByKind[static_cast<size_t> (b.kind)];
+      uint32_t dstL2Id = baseDstL2Id + (group.Get () - baseGroup);
+      Ptr<LteSlTft> tft =
+          Create<LteSlTft> (LteSlTft::Direction::TRANSMIT, LteSlTft::CommType::GroupCast, group, dstL2Id);
+      nrSlHelper->ActivateNrSlBearer (slBearersActivationTime, b.senders, tft);
+      tft = Create<LteSlTft> (LteSlTft::Direction::RECEIVE, LteSlTft::CommType::GroupCast, group, dstL2Id);
+      nrSlHelper->ActivateNrSlBearer (slBearersActivationTime, b.receivers, tft);
+    }
 
   // co-simulation: applications, the bridge to v2, and the TraCI client
   V2Cosim::Options options;
@@ -865,7 +917,7 @@ main (int argc, char *argv[])
   options.camPeriod = camHz > 0.0 ? Seconds (1.0 / camHz) : Seconds (0.0);
   options.camSize = camSize;
   options.maxLatency = MilliSeconds (maxLatencyMs);
-  V2Cosim cosim (pool, rsu, groupAddress4, port, options);
+  V2Cosim cosim (pool, rsu, groupByKind, port, options);
   cosim.Link ().Connect (bridgePort, connectTimeout);
   std::cout << "v2-cosim: connected to the v2 bridge on port " << bridgePort << std::endl;
   cosim.SendRx (); // "R 1" (nothing sent yet), before SumoSetup brings SUMO to step 1

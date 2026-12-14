@@ -31,6 +31,15 @@ REPO = Path(__file__).resolve().parents[2]
 TRACI_DIR = REPO / "TraCI"
 DEFAULT_NS3_DIR = Path.home() / "sim" / "VaN3Twin" / "ns-3-dev"
 PEER_GRACE_S = 120.0  # v2 が終わってから相手（ns-3）が終わるのを待つ時間
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+class Interrupted(Exception):
+    """この runner が外から（timeout・kill・Ctrl-C で）止められた。"""
+
+
+def raise_interrupted(signum: int, _frame: object) -> None:
+    raise Interrupted(signal.Signals(signum).name)
 
 
 def free_ports(count: int) -> list[int]:
@@ -127,10 +136,14 @@ def main() -> None:
     ap.add_argument("--name", default=None, help="出力名（既定: <env>_Q<inflow>_f<mlc>_s<seed>）")
     ap.add_argument("--set", dest="set_spec", default=None, help="v2 の定数の上書き（v2 の --set と同じ書式）")
     ap.add_argument("--policy", default=None, help="v2 の --policy")
+    ap.add_argument("--obstacle", default=None, help="v2 の --obstacle（例 1,500,60。straight の封鎖に使う）")
     ap.add_argument("--ns3-dir", type=Path, default=DEFAULT_NS3_DIR, help="VaN3Twin の ns-3-dev")
+    ap.add_argument(
+        "--ns3-bin", type=Path, default=None, help="v2-cosim の実行ファイル（既定: --ns3-dir の build/scratch）"
+    )
     ap.add_argument("--ns3-arg", action="append", default=[], help="ns-3 に渡す NAME=VALUE（例 txPower=10）。複数可")
     ap.add_argument("--fake", action="store_true", help="ns-3 の代わりに fake_ns3.py を使う")
-    ap.add_argument("--timeout", type=float, default=6 * 3600, help="1 run の上限 [s]")
+    ap.add_argument("--timeout", type=float, default=24 * 3600, help="1 run の上限 [s]")
     args = ap.parse_args()
 
     out = args.out.resolve()
@@ -144,6 +157,8 @@ def main() -> None:
         v2_cmd += ["--set", args.set_spec]
     if args.policy:
         v2_cmd += ["--policy", args.policy]
+    if args.obstacle:
+        v2_cmd += ["--obstacle", args.obstacle]
     v2_env = {**os.environ, "EVAL_OUTPUT_DIR": str(out), "EVAL_OUTPUT_NAME": name, "V2_COMM_LOG": "1"}
     v2_env["PYTHONUNBUFFERED"] = "1"  # 実行中でもログで進み具合が見えるように
 
@@ -155,7 +170,8 @@ def main() -> None:
         run_info["peer"] = "fake"
     else:
         rsu_x, rsu_y = rsu_position(args.env)
-        peer_cmd = [str(ns3_binary(args.ns3_dir)), f"--sumoPort={sumo_port}", f"--bridgePort={bridge_port}"]
+        binary = args.ns3_bin.resolve() if args.ns3_bin else ns3_binary(args.ns3_dir)
+        peer_cmd = [str(binary), f"--sumoPort={sumo_port}", f"--bridgePort={bridge_port}"]
         peer_cmd += [f"--rsuX={rsu_x:.2f}", f"--rsuY={rsu_y:.2f}", f"--summaryFile={out / (name + '__ns3.txt')}"]
         peer_cmd += [f"--{arg}" for arg in args.ns3_arg]
         lib_dir = args.ns3_dir / "build" / "lib"
@@ -163,15 +179,30 @@ def main() -> None:
         run_info.update({"peer": "ns3", "rsu": [rsu_x, rsu_y], "ns3_args": args.ns3_arg})
     run_info.update({"v2_cmd": v2_cmd, "peer_cmd": peer_cmd})
 
+    # v2 と ns-3 は別のプロセスグループで動くので，この runner が止められたときは自分で止めてから終わる
+    # （止めないと，外の timeout がこの runner だけを止め，v2・ns-3・SUMO が残って動き続ける）
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, raise_interrupted)
     start = time.time()
+    v2: subprocess.Popen[bytes] | None = None
+    peer: subprocess.Popen[bytes] | None = None
     with open(out / f"{name}__v2.log", "w") as v2_log, open(out / f"{name}__peer.log", "w") as peer_log:
-        v2 = subprocess.Popen(
-            v2_cmd, cwd=TRACI_DIR, env=v2_env, stdout=v2_log, stderr=subprocess.STDOUT, start_new_session=True
-        )
-        peer = subprocess.Popen(
-            peer_cmd, cwd=out, env=peer_env, stdout=peer_log, stderr=subprocess.STDOUT, start_new_session=True
-        )
-        status = wait_both(v2, peer, args.timeout)
+        try:
+            v2 = subprocess.Popen(
+                v2_cmd, cwd=TRACI_DIR, env=v2_env, stdout=v2_log, stderr=subprocess.STDOUT, start_new_session=True
+            )
+            peer = subprocess.Popen(
+                peer_cmd, cwd=out, env=peer_env, stdout=peer_log, stderr=subprocess.STDOUT, start_new_session=True
+            )
+            status = wait_both(v2, peer, args.timeout)
+        except Interrupted as e:
+            status = f"interrupted_{e}"
+        finally:
+            for sig in STOP_SIGNALS:  # 止めている途中の 2 度目の signal で後始末が途切れないように
+                signal.signal(sig, signal.SIG_IGN)
+            for proc in (v2, peer):
+                if proc is not None:
+                    stop(proc)
     run_info.update({"status": status, "elapsed_s": round(time.time() - start, 1)})
     (out / f"{name}__run.json").write_text(json.dumps(run_info, ensure_ascii=False, indent=1))
     print(f"[cosim] {name}: {status} in {run_info['elapsed_s']} s（ログ: {out}/{name}__v2.log, __peer.log）")

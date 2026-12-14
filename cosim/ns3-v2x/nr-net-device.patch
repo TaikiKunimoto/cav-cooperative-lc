@@ -1,0 +1,47 @@
+diff --git a/contrib/nr/model/nr-net-device.cc b/contrib/nr/model/nr-net-device.cc
+index 5f42f2f..e7ed45f 100644
+--- a/contrib/nr/model/nr-net-device.cc
++++ b/contrib/nr/model/nr-net-device.cc
+@@ -14,11 +14,32 @@
+ #include <ns3/node.h>
+ #include <ns3/uinteger.h>
+ 
++#include <iostream>
++
+ namespace ns3
+ {
+ 
+ NS_LOG_COMPONENT_DEFINE("NrNetDevice");
+ 
++namespace
++{
++// v2 co-simulation: received packets that are neither IPv4 nor IPv6 (seen rarely with sidelink RLC
++// segmentation under load) are dropped instead of aborting the whole simulation; printed at exit
++struct UnknownIpDrops
++{
++    uint64_t count = 0;
++
++    ~UnknownIpDrops()
++    {
++        if (count > 0)
++        {
++            std::cerr << "NrNetDevice: dropped " << count
++                      << " received packets that were neither IPv4 nor IPv6" << std::endl;
++        }
++    }
++} g_unknownIpDrops;
++} // namespace
++
+ NS_OBJECT_ENSURE_REGISTERED(NrNetDevice);
+ 
+ TypeId
+@@ -231,7 +252,8 @@ NrNetDevice::Receive(Ptr<Packet> p)
+     }
+     else
+     {
+-        NS_ABORT_MSG("Unknown IP type");
++        ++g_unknownIpDrops.count;
++        NS_LOG_WARN("Unknown IP type, dropping a packet of " << p->GetSize() << " bytes");
+     }
+ }
+ 
