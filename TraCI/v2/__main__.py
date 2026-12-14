@@ -111,7 +111,10 @@ COSIM_CONNECT_TIMEOUT: float = 120.0  # [s] ns-3 が繋いでくるのを待つ�
 def _start_sim(sumo_binary: str, sumocfg: str, sumo_port: int | None = None) -> None:
     # --time-to-teleport -1: 全制御を traci で行うため SUMO の jam-teleport を無効化
     # （障害物=停止車両が除去されない／stuck 車は running として残り失敗信号が明確になる）
-    cmd = [sumo_binary, "-c", sumocfg, "--time-to-teleport", "-1"]
+    # --collision.mingap-factor 0: 車体が重なったときだけ衝突と判定する（既定は最小車間距離 minGap を割っただけで衝突と
+    # 判定し，ぶつけた車をテレポートで移す）。最小車間距離を割ったことは MinGapViolations が別に数える（車の動きは変えない）。
+    # v2 の直接の起動・ns-3 との連携（run_cosim.py が v2 を起動する）・統計モデルの run のどれも，ここで SUMO を起動する
+    cmd = [sumo_binary, "-c", sumocfg, "--time-to-teleport", "-1", "--collision.mingap-factor", "0"]
     if sumo_port is None:
         traci.start(cmd)
     else:
