@@ -4,14 +4,16 @@ SUMO の車線変更は 1 step で終わり、TraCI の changeLane は lane chan
 そのため、車体が重なる位置への車線変更や、横に重なった 2 台が互いの車線へ移る「すり抜け」も通ってしまう
 （SUMO はこれを衝突と数えないことがある）。毎 step の車線と縦位置を前 step と比べて、その回数を数える。
 車線を移ってから LC_REVERSAL_WINDOW 秒以内に元の車線へ戻った回数も数える（現実の車は 1 回目の車線変更が終わる前に
-戻れない）。待っている操作を持たずにルートへ続かない車線にいた車も数える（その車線の終わりで止まってしまうため）。
+戻れない）。同じ時間のうちに元の車線ではない車線へさらに移った回数と、そのうち次の step で移った回数も数える（同じ理由で、
+現実の車は続けて 2 車線を移れない）。待っている操作を持たずにルートへ続かない車線にいた車も数える（その車線の終わりで
+止まってしまうため）。
 """
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from v2.constants import LC_REVERSAL_WINDOW, VEH_LENGTH
+from v2.constants import LC_REVERSAL_WINDOW, TIME_STEP, VEH_LENGTH
 
 if TYPE_CHECKING:
     from v2.v2_cav import V2CAV
@@ -65,6 +67,45 @@ class LaneChangeReversals:
             if last is not None and last[0] == lane and now - last[1] <= LC_REVERSAL_WINDOW:
                 self.count += 1
             self.last_change[vid] = (prev[vid][0], now)
+
+
+@dataclass
+class ChainedLaneChanges:
+    """車線を移ってすぐ、もう 1 回車線を移った回数と車の数（観測のみ。本線 edge 上の車線変更だけを見る）。
+
+    - 次の step: 車線を移った次の step に、また車線を移った（向きは問わない。元の車線へ戻ったものも入る）。
+    - 先へ: 車線を移ってから LC_REVERSAL_WINDOW 秒以内に、元の車線ではない車線へさらに移った（続けて 2 車線を移った）。
+      元の車線へ戻ったものは LaneChangeReversals が数える。
+    """
+
+    last_change: dict[str, tuple[int, float]] = field(default_factory=dict)  # 車 -> (直前の車線変更で出た車線, 時刻)
+    next_step: int = 0
+    onward: int = 0
+    next_step_ids: set[str] = field(default_factory=set)
+    onward_ids: set[str] = field(default_factory=set)
+
+    def update(self, prev: LanePositions, cur: LanePositions, now: float) -> None:
+        """前 step と今 step の車線を比べ、車線を移った車ごとに、直前の車線変更からの時間と行き先を見て数える。"""
+        for vid, (lane, _) in cur.items():
+            if vid not in prev or prev[vid][0] == lane:
+                continue
+            last = self.last_change.get(vid)
+            if last is not None:
+                elapsed = now - last[1]
+                if elapsed <= 1.5 * TIME_STEP:
+                    self.next_step += 1
+                    self.next_step_ids.add(vid)
+                if last[0] != lane and elapsed <= LC_REVERSAL_WINDOW:
+                    self.onward += 1
+                    self.onward_ids.add(vid)
+            self.last_change[vid] = (prev[vid][0], now)
+
+    def summary_line(self) -> str:
+        return (
+            f"Feasibility: lane changes again in the next step: {self.next_step} "
+            f"({len(self.next_step_ids)} vehicles); onward lane changes within {LC_REVERSAL_WINDOW:g} s: "
+            f"{self.onward} ({len(self.onward_ids)} vehicles) (observation only)"
+        )
 
 
 @dataclass

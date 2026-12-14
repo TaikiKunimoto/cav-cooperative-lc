@@ -24,6 +24,10 @@ run ごとの列（runs.csv）::
     occupied・pass_through・reversals・lane_end・stranded・teleports・tie_rounds・double_assign
                                                     ログにある現実性の検査と調停の検査（どれも 0 のはず）
     ebrake                                          急ブレーキの数（0 とは限らないので参考）
+    lc_next_step・lc_next_step_veh・lc_onward・lc_onward_veh
+                                                    車線を移った次の step にまた移った数と車の数，3 s 以内に元の
+                                                    車線ではない車線へさらに移った数と車の数（参考。ログに行が
+                                                    無い古い版の run は空）
     stop_max・stop_over20                          要求が 1 m/s 未満だった時間の最長と，20 s を超えた要求の数
     ul_*・dl_*・v2v_*・rsu_report_coverage など    __comm.csv の列（通信を入れた run と V2_COMM_LOG=1 の run）
     ns3_prr_*・ns3_lat_p*_*・ns3_occ_*             ns-3 の届いた割合・遅延の分位点 [ms]・使われた資源の割合
@@ -84,6 +88,10 @@ FEASIBILITY_RE = re.compile(
     r"lane changes back within [0-9.]+ s: (\d+)"
 )
 STRANDED_RE = re.compile(r"vehicles in a lane off their route without an operation: (\d+)")
+CHAINED_RE = re.compile(
+    r"lane changes again in the next step: (\d+) \((\d+) vehicles\); "
+    r"onward lane changes within [0-9.]+ s: (\d+) \((\d+) vehicles\)"
+)
 EBRAKE_RE = re.compile(r"emergency brake events \(decel above \|MAX_DECEL\|\): (\d+)")
 TIE_RE = re.compile(r"Phase A: Tc rounds with key ties \(should be 0\): (\d+)")
 DOUBLE_RE = re.compile(r"Phase B: Tc rounds with double-assigned providers \(should be 0\): (\d+)")
@@ -107,7 +115,8 @@ COUNT_CHECKS = [
     "tie_rounds",
     "double_assign",
 ]
-INFO_COUNTS = ["ebrake"]
+CHAINED_COLS = ["lc_next_step", "lc_next_step_veh", "lc_onward", "lc_onward_veh"]
+INFO_COUNTS = ["ebrake", *CHAINED_COLS]
 SUM_COLS = [
     "mlc_total",
     "mlc_completed",
@@ -335,6 +344,7 @@ class RunRow:
             "teleports",
             "tie_rounds",
             "double_assign",
+            *CHAINED_COLS,
         ]
         out: dict[str, Any] = dict.fromkeys(keys)
         out["log_found"] = path is not None
@@ -343,6 +353,9 @@ class RunRow:
         text = path.read_text(errors="ignore")
         if (fm := FEASIBILITY_RE.search(text)) is not None:
             out["occupied"], out["pass_through"], out["reversals"] = int(fm[1]), int(fm[2]), int(fm[3])
+        if (cm := CHAINED_RE.search(text)) is not None:
+            for i, col in enumerate(CHAINED_COLS, start=1):
+                out[col] = int(cm[i])
         for key, rx in (
             ("stranded", STRANDED_RE),
             ("ebrake", EBRAKE_RE),
