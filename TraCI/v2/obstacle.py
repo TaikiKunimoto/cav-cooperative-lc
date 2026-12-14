@@ -18,6 +18,7 @@ import traci
 from utils.traci_wrapper import get_lane_length
 from v2.constants import OBSTACLE_DECEL
 from v2.lc_request import LCOperation
+from v2.zone import Zone
 
 if TYPE_CHECKING:
     from v2.v2_cav import V2CAV
@@ -109,6 +110,23 @@ class Obstacle(BaseModel):
             f"--obstacle の位置が範囲外です（{mainlane_edge} の長さ={mainlane_length}m, "
             f"指定可能 0..{mainlane_length}{beyond}, 受け取り: {self.pos}）"
         )
+
+    def request_from(self, margin: float, zone: Zone) -> float:
+        """回避の要求を出し始める縦位置（区間の座標）: 障害物の指定位置の ``margin`` [m] 手前。
+
+        通常の操作の「締切の手前、区間の始まりより手前にならない」とは違い、指定位置から測る（区間の外の障害物でも同じ）。
+        区間の手前の本線を範囲に含める（``zone.approach``）ときは、その始まりより手前になる指定を ValueError にする。
+        含めないとき（従来）は、区間の始まりに丸める。
+        """
+        start = self.pos - margin
+        if zone.approach is None:
+            return max(0.0, start)
+        if start < zone.range_start:
+            raise ValueError(
+                f"回避の要求を出し始める位置 {start:.1f} m（障害物の指定位置 {self.pos} m − マージン {margin} m）が、"
+                f"路側機の範囲の始まり {zone.range_start:.1f} m より手前です。障害物の位置かマージンを見直してください"
+            )
+        return start
 
     def beyond(self, mainlane_length: float) -> bool:
         """区間の終端より先（続きの edge の上）に置く障害物か。"""
@@ -229,6 +247,8 @@ class Obstacle(BaseModel):
         num_lanes: int,
         through_lanes: tuple[int, ...],
         return_deadline: float,
+        avoid_from: float,
+        return_margin: float,
     ) -> None:
         """障害物より後方・同一レーンの車に、隣レーンへの回避操作（is_avoidance）を append する（through も既存MLC車も）。
 
@@ -243,6 +263,9 @@ class Obstacle(BaseModel):
         ``obstacle_pos`` は付ける範囲の前端（``escalation_front``）。区間の後ろの障害物（``beyond``）では、回避の締切を
         区間の終端（return_deadline）にし、操作に ``beyond_section`` を立てる（避ける車線に着いたら達成。
         ``V2CAV.update_deadline_achievement``）。障害物は 1 run に 1 つなので、回避操作を持つ車は付与済みとみなす。
+
+        回避の要求を出し始める位置は ``avoid_from``（``request_from``）。付与は障害物より後方・同一レーンの全車に今すぐ行い、
+        その位置を通るまでは要求を出さない。戻る操作は通常の操作と同じく、締切（return_deadline）の ``return_margin`` 手前から。
         """
         beyond = self.beyond(return_deadline)
         deadline = return_deadline if beyond else obstacle_pos
@@ -257,12 +280,25 @@ class Obstacle(BaseModel):
             if avoid_lane is None:
                 continue  # 両隣とも範囲外（＝退避先なし）＝待機
             veh.operations.append(
-                LCOperation(target_lane=avoid_lane, deadline_pos=deadline, is_avoidance=True, beyond_section=beyond)
+                LCOperation(
+                    target_lane=avoid_lane,
+                    deadline_pos=deadline,
+                    request_from=avoid_from,
+                    is_avoidance=True,
+                    beyond_section=beyond,
+                )
             )
             has_goal = any(not op.is_avoidance and not op.is_return for op in veh.operations)
             if not has_goal and avoid_lane not in through_lanes and not any(op.is_return for op in veh.operations):
                 back_lane = min(through_lanes, key=lambda lane: (abs(lane - avoid_lane), lane))
-                veh.operations.append(LCOperation(target_lane=back_lane, deadline_pos=return_deadline, is_return=True))
+                veh.operations.append(
+                    LCOperation(
+                        target_lane=back_lane,
+                        deadline_pos=return_deadline,
+                        request_from=LCOperation.request_start(return_deadline, return_margin),
+                        is_return=True,
+                    )
+                )
 
     def _avoid_lane(self, veh: "V2CAV", num_lanes: int, through_lanes: tuple[int, ...]) -> int | None:
         """障害物レーンからの退避先隣レーン。最終目的地側を優先し、不可なら逆側へ（両隣とも範囲外なら None）。

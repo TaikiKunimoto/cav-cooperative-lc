@@ -32,7 +32,6 @@ from utils.traci_wrapper import (
 )
 from v2.constants import (
     ACCEL_JERK,
-    ACTIVATION_MARGIN,
     COMFORT_DECEL,
     EMERGENCY_DECEL,
     FOLLOW_GAIN,
@@ -103,6 +102,7 @@ class V2CAV(BaseModel):
     lane: int | None = None
     lane_pos: float | None = None
     sumo_road: str | None = None  # SUMO の edge ID（区間の中でも SUMO の値）
+    sumo_lane_pos: float | None = None  # SUMO の edge の中の縦位置（区間の中でも SUMO の値）
     zone_lane_offset: int = 0  # 区間の車線番号 − SUMO の車線番号
     zone_lanes_here: int = 0  # 今いる区間の edge の車線数（区間の外とつなぎ目の内部レーンでは 0＝車線変更を命じない）
     pos_x: float | None = None
@@ -388,18 +388,18 @@ class V2CAV(BaseModel):
             return None
         return min(pending, key=lambda op: (op.deadline_pos, not op.is_avoidance))
 
-    def update_activation(self, mainlane_edge: str, margin: float = ACTIVATION_MARGIN) -> None:
+    def update_activation(self, mainlane_edge: str) -> None:
         """各未達成操作が活性化窓に初めて入った時刻を記録する（早め固定活性化、操作ごとに一度だけ）。
 
         off-late（遅通知の非協調）はここが「要求を知る」瞬間: 凍結していた車線変更を SUMO 標準
         （LC2013 の既定モード）へ解禁し、以降の完遂は LC2013 に委ねる。
-        margin は既定で ACTIVATION_MARGIN（柱B-2 の猶予距離比較でのみ変える。解禁位置も連動する）。
+        要求を出し始める位置は操作ごとの ``request_from``（off-late の解禁位置も連動する）。
         """
         for op in self.operations:
             if op.activated:
                 continue
             if LCRequest.in_activation_window(
-                mainlane_edge, self.road, op.target_lane, op.deadline_pos, self.lane, self.lane_pos, margin
+                mainlane_edge, self.road, op.target_lane, op.deadline_pos, self.lane, self.lane_pos, op.request_from
             ):
                 op.activated = True
                 op.activation_time = self.sim_time
@@ -419,8 +419,8 @@ class V2CAV(BaseModel):
         if self.road != mainlane_edge:
             return
         for op in self.operations:
-            if op.completed_in_time or op.is_return:
-                continue
+            if op.completed_in_time or op.is_return or not op.activated:
+                continue  # 要求を出し始める前の操作（区間の手前の本線など）は、まだ数えない
             if op.is_avoidance:
                 # 区間の後ろの障害物は区間の中で通過を見られないので、避ける車線に着いたら達成とする
                 if op.is_done(self.lane, self.lane_pos) or (op.beyond_section and self.lane == op.target_lane):
@@ -497,6 +497,7 @@ class V2CAV(BaseModel):
         lane = get_veh_lane_index(self.id)
         self.lane_id = get_veh_lane_id(self.id)
         self.sumo_road = road
+        self.sumo_lane_pos = lane_pos
         located = zone.locate(road, lane, lane_pos, self.lane_id)
         if located is None:
             self.road, self.lane, self.lane_pos = road, lane, lane_pos

@@ -23,6 +23,7 @@ class VehObs(BaseModel):
     veh_id: str
     target_lane: int | None  # 必須LC の目標レーン（None=必須LCなし）
     deadline_pos: float | None  # 締切位置
+    request_from: float | None = None  # 要求を出し始める縦位置（``LCOperation.request_from``。必須LCなしは None）
     road: str | None
     lane: int | None
     lane_pos: float | None
@@ -61,6 +62,7 @@ class Snapshot(BaseModel):
                 veh_id=veh.id,
                 target_lane=op.target_lane if op is not None else None,
                 deadline_pos=op.deadline_pos if op is not None else None,
+                request_from=op.request_from if op is not None else None,
                 road=veh.road,
                 lane=veh.lane,
                 lane_pos=veh.lane_pos,
