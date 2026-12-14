@@ -757,8 +757,8 @@ main (int argc, char *argv[])
   uint32_t camSize = 300;
   double maxLatencyMs = 1000.0;
   double altitude = 1.5;
-  double rsuAltitude = -1.0; // negative: same as altitude
-  std::string bearerMode = "shared";
+  double rsuAltitude = 5.0; // negative: same as altitude
+  std::string bearerMode = "perKindDest"; // VaN3Twin version: shared
   // scheduling per message kind: "sps" (semi-persistent, reservation every rri*Ms) or "dynamic" (one grant per packet)
   std::string schedUplink = "sps";
   std::string schedDownlink = "sps";
@@ -770,32 +770,33 @@ main (int argc, char *argv[])
   uint16_t rriCamMs = 0;
   double maxLossDb = 150.0; // receivers beyond this path loss are skipped (parked pool nodes are far beyond it)
   std::string summaryFile;
-  bool uplinkPhase = false; // each vehicle sends its uplink messages at its own phase within the step
-  bool v2vPhase = false;    // same for its v2v messages
+  bool uplinkPhase = true; // each vehicle sends its uplink messages at its own phase within the step
+  bool v2vPhase = true;    // same for its v2v messages
   double phasePeriodMs = 0.0; // phases ~ U[0, phasePeriodMs) (0: stepLength)
   int64_t phaseStream = 1000000; // random stream of the phases (above the streams assigned to the NR devices)
 
-  // NR-V2X sidelink (defaults of VaN3Twin's v2v-emergencyVehicleAlert-nrv2x example)
+  // NR-V2X sidelink. The defaults are the base setting of the evaluation (TSK-159); where they differ, the value of
+  // VaN3Twin's v2v-emergencyVehicleAlert-nrv2x example is given in the comment
   Time slBearersActivationTime = Seconds (0.0);
-  double centralFrequencyBandSl = 5.89e9;
-  uint16_t bandwidthBandSl = 400;
+  double centralFrequencyBandSl = 5.915e9; // example: 5.89e9
+  uint16_t bandwidthBandSl = 200;          // [100 kHz] 20 MHz (example: 400)
   double txPower = 23;
   std::string tddPattern = "UL|UL|UL|UL|UL|UL|UL|UL|UL|UL|";
   std::string slBitMap = "1|1|1|1|1|1|1|1|1|1";
-  uint16_t numerologyBwpSl = 2;
+  uint16_t numerologyBwpSl = 1; // example: 2
   uint16_t slSensingWindow = 100;
   uint16_t slSelectionWindow = 5;
   uint16_t slSubchannelSize = 10;
   uint16_t slMaxNumPerReserve = 3;
   double slProbResourceKeep = 0.0;
-  uint16_t slMaxTxTransNumPssch = 5;
-  uint16_t reservationPeriod = 20; // default resource reservation interval of the SPS logical channels [ms]
+  uint16_t slMaxTxTransNumPssch = 2; // example: 5
+  uint16_t reservationPeriod = 100; // default resource reservation interval of the SPS logical channels [ms] (example: 20)
   bool enableBlindReTx = true;     // blind retransmissions (HARQ without PSFCH feedback), up to slMaxTxTransNumPssch
-  bool enableSensing = false;
+  bool enableSensing = true; // example: false
   uint16_t t1 = 2;
   uint16_t t2 = 81;
   int slThresPsschRsrp = -128;
-  bool enableChannelRandomness = false;
+  bool enableChannelRandomness = true; // shadowing and channel updates (example: false)
   uint16_t channelUpdatePeriod = 500;
   uint8_t mcs = 14;
   bool fading = true; // 3GPP fast fading (spectrum propagation loss); false keeps path loss only (faster)

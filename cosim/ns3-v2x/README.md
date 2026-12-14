@@ -33,19 +33,39 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 
    ```bash
    uv run python scripts/cosim/run_cosim.py --env merge --seed 1 --inflow 3000 --mlc 0.4 --out <dir> \
-     --ns3-bin <CTTC の ns-3-dev>/build/scratch/ns3.42-v2-cosim-optimized \
-     --ns3-arg bearerMode=perKindDest --ns3-arg schedV2v=dynamic
+     --ns3-bin <CTTC の ns-3-dev>/build/scratch/ns3.42-v2-cosim-optimized --ns3-arg RngRun=1
    ```
+
+## 既定の値（評価の基準）
+
+無線の既定の値は，評価の基準の設定にしてある（TSK-159）。VaN3Twin の例題（`v2v-emergencyVehicleAlert-nrv2x`）と違うものは次のとおり。
+例題の値で回すときは，`--ns3-arg` で例題の値を渡す。
+
+| 引数 | 既定（基準） | 例題（前の既定） |
+|---|---|---|
+| `centralFrequencyBandSl` | 5.915e9（5.915 GHz） | 5.89e9 |
+| `bandwidthBandSl` | 200（20 MHz。100 kHz 単位） | 400 |
+| `numerologyBwpSl` | 1 | 2 |
+| `enableSensing` | true | false |
+| `ReservationPeriod`（`reservationPeriod`） | 100 ms | 20 ms |
+| `slMaxTxTransNumPssch` | 2 | 5 |
+| `enableChannelRandomness` | true（シャドウイングとチャネルの更新） | false |
+| `rsuAltitude` | 5 m | 車と同じ（1.5 m） |
+| `bearerMode` | `perKindDest` | `shared` |
+| `uplinkPhase`・`v2vPhase` | true | false |
+
+`slSubchannelSize`（10），`txPower`（23 dBm），`poolSize`（200），`slRxResyncGapMs`（1000 ms）は例題・前の版と同じ。
+乱数の系列は `RngRun` で変える（評価では seed と同じ値）。
 
 ## 追加した引数
 
 | 引数 | 既定 | 意味 |
 |---|---|---|
-| `bearerMode` | `shared` | `shared`: 全種類で 1 つの LC・宛先（VaN3Twin 版と同じ）。`perKindLc`: 宛先は 1 つ，種類ごとに LC（UDP ポート 8000 + 種類）。`perKindDest`: 種類ごとに宛先（225.0.0.k−1，L2 ID 254 + k） |
+| `bearerMode` | `perKindDest` | `shared`: 全種類で 1 つの LC・宛先（VaN3Twin 版と同じ）。`perKindLc`: 宛先は 1 つ，種類ごとに LC（UDP ポート 8000 + 種類）。`perKindDest`: 種類ごとに宛先（225.0.0.k−1，L2 ID 254 + k） |
 | `schedUplink`・`schedDownlink`・`schedV2v`・`schedCam` | `sps` | `sps` または `dynamic` |
 | `rriUplinkMs`・`rriDownlinkMs`・`rriV2vMs`・`rriCamMs` | 0 | SPS の予約周期 [ms]。0 は `ReservationPeriod` |
 | `enableBlindReTx` | true | フィードバックなしの再送（`slMaxTxTransNumPssch` 回まで） |
-| `uplinkPhase`・`v2vPhase` | false | 各車が上り（車車間）のメッセージを自分の時計で送る。車ごとに φ ~ U[0, `phasePeriodMs`) を 1 つ引き，step の頭から φ 遅らせてソケットに渡す。遅延は渡した時刻から測り，次の step の境目より後に届いた受信は次の step で知らせる。路側機の下りはずらさない |
+| `uplinkPhase`・`v2vPhase` | true | 各車が上り（車車間）のメッセージを自分の時計で送る。車ごとに φ ~ U[0, `phasePeriodMs`) を 1 つ引き，step の頭から φ 遅らせてソケットに渡す。遅延は渡した時刻から測り，次の step の境目より後に届いた受信は次の step で知らせる。路側機の下りはずらさない |
 | `phasePeriodMs` | 0 | φ を引く範囲 [ms]。0 は step の長さ |
 | `phaseStream` | 1000000 | φ を引く乱数の stream（NR の機器に割り当てる stream より大きくする） |
 
