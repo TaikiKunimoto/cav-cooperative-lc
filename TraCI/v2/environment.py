@@ -51,6 +51,10 @@ class Environment(BaseModel):
     # 区間を作る edge の並び（v2/zone.py）。空なら mainlane_edge の 1 本。複数の edge の区間では、締切・目標車線・縦位置は
     # すべて区間の座標（区間の車線番号・区間の始まりからの縦位置）で与える
     zone_edges: tuple[ZoneEdge, ...] = ()
+    # 区間の手前の本線（``APPROACH_RANGE`` が 1 のとき、路側機の範囲と要求を出せる範囲に含める。v2/zone.py）。区間の車線番号 =
+    # その edge の車線番号 + lane_offset。None なら手前の本線は使わない（実在の JCT は区間の手前で本線とランプが別々の edge）。
+    # zone_edges（路側機の位置を決める区間の形）には含めない
+    approach: ZoneEdge | None = None
     # この環境だけで使う定数の上書き（v2/constants.py の名前 → 値）。起動時に --set より先に適用し、--set が優先する。
     # 速度に合わせて決まる保持の距離 HOLD_MARGIN（最高速度から HOLD_DECEL で止まれる距離）のように、環境の形で値が
     # 決まるものだけに使う
@@ -116,6 +120,7 @@ DIVERGE = Environment(
     mainlane_edge="DivergeZone",  # 本線3車線の調停区間（lane0=右端=出口側。DivergeStart で lane0→ExitRamp 分岐）
     mainlane_length=500.0,  # DivergeStart（lane0 がオフランプ車線へ分岐する位置）＝ 締切
     through_lanes=(0, 1, 2),  # lane0 も MainLane へ続く（ExitRamp への分岐と並列）
+    approach=ZoneEdge(edge="MainApproach"),  # 3 車線が区間の車線 0〜2 へそのまま続く
     groups=(
         # 直進（必須LCなし）。本線3車線（MainApproach → DivergeZone → MainLane）
         Group(name="through", route="r_pass", weight=1.0, depart_edge="MainApproach"),
@@ -134,6 +139,9 @@ MERGE = Environment(
     mainlane_edge="MergeZone",  # 加速車線を含む3車線の連結区間（調停対象）
     mainlane_length=240.0,  # 加速車線(MergeZone lane0)が無くなる位置 ＝ 締切
     through_lanes=(1, 2),
+    approach=ZoneEdge(
+        edge="MainApproach", lane_offset=1
+    ),  # 2 車線が区間の車線 1・2 へ続く（車線 0 は加速車線で手前に無い）
     request_at_entry=True,
     ramp_lanes=(0,),
     groups=(
@@ -154,6 +162,7 @@ STRAIGHT = Environment(
     mainlane_edge="Road",
     mainlane_length=700.0,
     through_lanes=(0, 1, 2),
+    approach=ZoneEdge(edge="MainApproach"),  # 3 車線が区間の車線 0〜2 へそのまま続く
     # 全車 through（必須LCは障害物で動的付与）。本線3車線（MainApproach → Road）
     groups=(Group(name="through", route="r_main", weight=1.0, depart_edge="MainApproach"),),
 )
@@ -169,6 +178,9 @@ WEAVE2 = Environment(
     mainlane_edge="WeaveZone",  # 補助車線を含む4車線の織込みゾーン（調停対象, 1:2:1）
     mainlane_length=610.0,  # 補助車線が出口へ抜ける位置＝締切
     through_lanes=(1, 2),
+    approach=ZoneEdge(
+        edge="MainApproach", lane_offset=1
+    ),  # 2 車線が区間の車線 1・2 へ続く（車線 0・3 は補助車線で手前に無い）
     request_at_entry=True,
     ramp_lanes=(0, 3),
     groups=(
@@ -241,6 +253,9 @@ WEAVE = Environment(
     mainlane_edge="WeaveZone",  # 補助車線を含む3車線の織込み区間（調停対象）
     mainlane_length=275.0,  # 補助車線(WeaveZone lane0)が出口へ抜ける位置 ＝ 締切
     through_lanes=(1, 2),
+    approach=ZoneEdge(
+        edge="MainApproach", lane_offset=1
+    ),  # 2 車線が区間の車線 1・2 へ続く（車線 0 は補助車線で手前に無い）
     request_at_entry=True,
     ramp_lanes=(0,),
     groups=(

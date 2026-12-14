@@ -156,6 +156,8 @@ class Discretionary:
                 veh = by_id.get(vid)
                 if veh is None or veh.is_obstacle or veh.lane != lane or veh.lane_pos is None:
                     continue
+                if not zone.in_section(veh.lane_pos):
+                    continue  # 任意の車線変更は区間の中だけ（区間の手前の本線とそのつなぎ目では行わない）
                 candidates = Discretionary._update_speed_gain(veh, lane, lane_count, speeds)
                 if not candidates or snap.sim_time < veh.discretionary_cooldown_until:  # 条件 1・6
                     continue

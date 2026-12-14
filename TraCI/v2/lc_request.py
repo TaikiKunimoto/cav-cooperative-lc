@@ -4,7 +4,9 @@
 同じ構造で表す。各車のシナリオ固有値 ``(target_lane, deadline_pos)`` は環境が生成時に与えており、本モジュールは
 route 名（r_exit/r_pass）には依存しない。
 
-活性化は「早め固定」: 締切の固定マージン手前（``ACTIVATION_MARGIN``）を通過し、かつ目標車線に未到達なら活性。
+活性化は「早め固定」: 操作ごとの要求を出し始める位置（``LCOperation.request_from``）を通過し、かつ目標車線に未到達なら活性。
+通常の操作は締切の固定マージン手前（``ACTIVATION_MARGIN``。区間の始まりより手前にならない）、突発障害物の回避は障害物の
+指定位置のマージン手前（``Obstacle.request_from``。区間の手前の本線でもよい）。
 卒論の動的開始位置（渋滞末尾・前倒し）はコア外（システムモデル §4 改訂 / docs/実装計画_EDF統一調停.md §8）。
 
 合流ランプから続く車線（加速車線・補助車線）にいる要求車は、本線へ移る速度まで加速している途中なら ``accelerating`` を
@@ -17,7 +19,6 @@ from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction
 from v2.constants import (
-    ACTIVATION_MARGIN,
     COMFORT_DECEL,
     HOLD_DECEL,
     HOLD_END_MARGIN,
@@ -47,6 +48,9 @@ class LCOperation(BaseModel):
 
     target_lane: int
     deadline_pos: float  # 締切位置 D（回避操作では＝障害物位置）
+    # 要求を出し始める縦位置（区間の座標。ここを通過したら活性化する）。通常の操作・戻る操作は ``request_start`` で締切から決め、
+    # 回避は ``Obstacle.request_from``（区間の手前の本線にも置ける）
+    request_from: float
     is_avoidance: bool = False  # True=突発障害物の回避（障害物 deadline_pos を通過したら完了）/ False=本来の目標
     # True=区間の終端より先にある障害物の回避（deadline_pos＝区間の終端。避ける車線に着いたら締切達成に数える）
     beyond_section: bool = False
@@ -68,6 +72,11 @@ class LCOperation(BaseModel):
     # 活性化から完了までに速度が YIELD_MIN_SPEED（1 m/s。「譲って止まる」の判定と同じ値）未満だった時間 [s]。
     # min_speed と同じ窓（活性化済みで未完了の step。完了した step は含めない）を 1 step = TIME_STEP ずつ数える
     stopped_time: float = 0.0
+
+    @staticmethod
+    def request_start(deadline_pos: float, margin: float) -> float:
+        """締切 ``deadline_pos`` の ``margin`` [m] 手前（区間の始まりより手前にならない）。"""
+        return max(0.0, deadline_pos - margin)
 
     def is_done(self, lane: int | None, lane_pos: float | None) -> bool:
         """この操作が完了したか。回避は障害物位置を通過したら、本来の目標は target レーン到達で完了。"""
@@ -136,29 +145,24 @@ class LCRequest(BaseModel):
         deadline_pos: float | None,
         lane: int | None,
         lane_pos: float | None,
-        margin: float = ACTIVATION_MARGIN,
+        request_from: float | None,
     ) -> bool:
-        """必須LCの活性化窓内か（早め固定: 締切D − margin 通過後、目標車線に未到達）。
-
-        margin は既定で ACTIVATION_MARGIN。柱B-2 の猶予距離比較（--activation-margin）でのみ変える。
-        """
+        """必須LCの活性化窓内か（早め固定: 操作の要求を出し始める位置 ``request_from`` の通過後、目標車線に未到達）。"""
         if road != mainlane_edge:
             return False
-        if target_lane is None or deadline_pos is None or lane is None or lane_pos is None:
+        if target_lane is None or deadline_pos is None or request_from is None or lane is None or lane_pos is None:
             return False
         if lane == target_lane:
             return False
-        return lane_pos >= deadline_pos - margin
+        return lane_pos >= request_from
 
     @classmethod
-    def from_obs(
-        cls, o: VehObs, sim_time: float, mainlane_edge: str, margin: float = ACTIVATION_MARGIN
-    ) -> "LCRequest | None":
+    def from_obs(cls, o: VehObs, sim_time: float, mainlane_edge: str) -> "LCRequest | None":
         """観測値から活性な必須LC要求を構成する。障害物・窓外・目標到達済み・必須LCなしなら None。"""
         if o.is_obstacle:
             return None  # 障害物（停止車両）は要求を出さない（操作は締切達成率の母数として残るが調停対象外）
         if not cls.in_activation_window(
-            mainlane_edge, o.road, o.target_lane, o.deadline_pos, o.lane, o.lane_pos, margin
+            mainlane_edge, o.road, o.target_lane, o.deadline_pos, o.lane, o.lane_pos, o.request_from
         ):
             return None
         # in_activation_window が True の時点で target_lane/deadline_pos/lane/lane_pos は非 None
@@ -209,9 +213,7 @@ class LCRequest(BaseModel):
         return remaining >= needed
 
     @classmethod
-    def build_all(
-        cls, snap: Snapshot, margin: float = ACTIVATION_MARGIN, ramp_lanes: tuple[int, ...] = ()
-    ) -> "list[LCRequest]":
+    def build_all(cls, snap: Snapshot, ramp_lanes: tuple[int, ...] = ()) -> "list[LCRequest]":
         """スナップショット中の全車から、活性な必須LC要求のリストを生成する。
 
         ramp_lanes（合流ランプから続く車線）にいて、本線へ移る速度まで加速している途中の要求車は ``accelerating`` を立てる。
@@ -220,7 +222,7 @@ class LCRequest(BaseModel):
         obstacles = cls.obstacle_positions(snap)
         requests: list[LCRequest] = []
         for o in snap.obs.values():
-            req = cls.from_obs(o, snap.sim_time, snap.mainlane_edge, margin)
+            req = cls.from_obs(o, snap.sim_time, snap.mainlane_edge)
             if req is None:
                 continue
             if cls.blocked_by_obstacle(req, obstacles):

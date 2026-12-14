@@ -9,6 +9,9 @@ SUMO の値（edge・車線番号・edge の中の位置）は、観測の入口
 - edge と edge のつなぎ目（交差点の内部レーン）にいる車にも、手前の edge の終わりから続く縦位置を与える。
   内部レーンでは SUMO が車線変更できないので、そこにいるあいだは車線変更を命じない（``ZonePosition.lanes_here`` = 0）。
 - edge 1 本の区間（今の 5 環境）は「始まり 0・ずれ 0」で、区間の座標は SUMO の値とまったく同じになる。
+- 区間の手前の本線（``Environment.approach``。``APPROACH_RANGE`` が 1 のとき）も同じ座標に載せる。始まりは負で、
+  区間の始まり（0）までの距離（その edge の長さ ＋ つなぎ目の内部レーンの長さ）の符号を変えた値。``length``・
+  ``is_single_edge``・``first_edge`` は区間だけの値（手前の本線を含まない）で、手前の本線は ``approach`` が持つ。
 """
 
 from typing import TYPE_CHECKING, NamedTuple
@@ -17,6 +20,7 @@ import traci
 from pydantic import BaseModel, ConfigDict
 
 from utils.traci_wrapper import get_edge_lane_number, get_lane_length
+from v2.constants import APPROACH_RANGE
 
 if TYPE_CHECKING:
     from v2.environment import Environment
@@ -61,9 +65,10 @@ class Zone(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str  # 区間の名前（``Environment.mainlane_edge``。edge 1 本の区間では、その edge の ID）
-    spans: tuple[_EdgeSpan, ...]
-    length: float  # 区間の長さ [m]
+    spans: tuple[_EdgeSpan, ...]  # 区間を作る edge（手前の本線は含まない）
+    length: float  # 区間の長さ [m]（手前の本線は含まない）
     lane_count: int  # 区間の車線数（どこかの edge にある区間の車線番号の数）
+    approach: _EdgeSpan | None = None  # 区間の手前の本線（始まりは負。``APPROACH_RANGE`` が 1 で、環境が持つとき）
     # つなぎ目の内部レーン ID -> (区間の車線番号, 内部レーンの始まりの区間の縦位置)
     internal: dict[str, tuple[int, float]]
 
@@ -74,6 +79,20 @@ class Zone(BaseModel):
     @property
     def first_edge(self) -> str:
         return self.spans[0].edge
+
+    @property
+    def range_start(self) -> float:
+        """路側機の範囲・要求を出せる範囲の始まりの縦位置（手前の本線があればその始まり〔負〕、無ければ 0）。"""
+        return self.approach.start if self.approach is not None else 0.0
+
+    @staticmethod
+    def in_section(pos: float) -> bool:
+        """区間の座標の縦位置 ``pos`` が区間の中（手前の本線とそのつなぎ目ではない）か。"""
+        return pos >= 0.0
+
+    @property
+    def _all_spans(self) -> tuple[_EdgeSpan, ...]:
+        return self.spans if self.approach is None else (self.approach, *self.spans)
 
     @classmethod
     def build(cls, env: "Environment") -> "Zone":
@@ -101,7 +120,46 @@ class Zone(BaseModel):
         total = spans[-1].start + spans[-1].length
         env.check_measured_length(total)
         lane_count = max(s.lane_offset + s.lanes for s in spans)
-        return cls(name=env.mainlane_edge, spans=tuple(spans), length=total, lane_count=lane_count, internal=internal)
+        approach = cls._build_approach(env, spans[0], zone_edges[0], internal)
+        return cls(
+            name=env.mainlane_edge,
+            spans=tuple(spans),
+            length=total,
+            lane_count=lane_count,
+            approach=approach,
+            internal=internal,
+        )
+
+    @classmethod
+    def _build_approach(
+        cls, env: "Environment", first: _EdgeSpan, first_edge: ZoneEdge, internal: dict[str, tuple[int, float]]
+    ) -> _EdgeSpan | None:
+        """区間の手前の本線を、始まりが負の span として作り、つなぎ目の内部レーンを ``internal`` に登録する。
+
+        ``APPROACH_RANGE`` が 0、または環境が手前の本線を持たない（``Environment.approach`` が None）ときは None。
+        始まりは、つなぎ目の内部レーンの長さを先に測ってから、−(その edge の長さ ＋ つなぎ目の長さ) に決める。
+        """
+        if APPROACH_RANGE not in (0.0, 1.0):
+            raise ValueError(
+                f"APPROACH_RANGE は 0（区間だけ）か 1（区間 ＋ 手前の本線）にしてください（受け取り {APPROACH_RANGE}）"
+            )
+        if APPROACH_RANGE == 0.0 or env.approach is None:
+            return None
+        if env.zone_edges:
+            raise ValueError(
+                f"手前の本線は edge 1 本の区間にだけ付けられます（環境 {env.name} の zone_edges: {env.zone_edges}）"
+            )
+        ze = env.approach
+        if ze.lane_offset < 0:
+            raise ValueError(f"lane_offset は 0 以上にしてください（{ze.edge}: 受け取り {ze.lane_offset}）")
+        lanes = get_edge_lane_number(ze.edge)
+        length = get_lane_length(f"{ze.edge}_0")
+        cls._check_lane_lengths(ze.edge, lanes, length)
+        probe = _EdgeSpan(edge=ze.edge, start=0.0, length=length, lane_offset=ze.lane_offset, lanes=lanes)
+        via_length = cls._map_junction(probe, first_edge, {})  # つなぎ目の長さを測る（登録は始まりを決めてから）
+        span = probe.model_copy(update={"start": -(length + via_length)})
+        cls._map_junction(span, first_edge, internal)
+        return span
 
     @staticmethod
     def _check_lane_lengths(edge: str, lanes: int, length: float) -> None:
@@ -170,7 +228,7 @@ class Zone(BaseModel):
         """
         if road is None or lane is None or lane_pos is None:
             return None
-        for span in self.spans:
+        for span in self._all_spans:
             if span.edge == road:
                 pos = lane_pos if span.start == 0.0 else span.start + lane_pos
                 return ZonePosition(lane + span.lane_offset, pos, span.lane_offset, span.lanes)
@@ -184,7 +242,7 @@ class Zone(BaseModel):
 
         その位置の edge にその車線が無いときは、その車線がある edge のうち ``pos`` に最も近いものを使う。
         """
-        having = [s for s in self.spans if 0 <= zone_lane - s.lane_offset < s.lanes]
+        having = [s for s in self._all_spans if 0 <= zone_lane - s.lane_offset < s.lanes]
         if not having:
             raise ValueError(f"区間 {self.name} に車線 {zone_lane} がありません（車線数 {self.lane_count}）")
         span = next((s for s in having if s.start <= pos < s.start + s.length), None)

@@ -25,6 +25,7 @@ from utils.traci_wrapper import (
 )
 from v2.arbitration_timing import ArbitrationTiming
 from v2.constants import (
+    ACTIVATION_MARGIN,
     DRAIN_MAX,
     LC_REVERSAL_WINDOW,
     TC,
@@ -113,11 +114,14 @@ class V2Simulation(BaseModel):
         self._set_environment(zone)
         if self.obstacle is not None and not zone.is_single_edge:
             raise ValueError(
-                f"突発障害物は edge 1 本の区間でだけ使えます（環境 {self.env.name} の区間は "
+                f"突発障害物は、区間（手前の本線を除く）が edge 1 本の環境でだけ使えます（環境 {self.env.name} の区間は "
                 f"{len(zone.spans)} 本の edge: {', '.join(s.edge for s in zone.spans)}）"
             )
         # 突発障害物。発生後、本線レーン数はエスカレーションの回避先選択に使う
-        obstacle_num_lanes = get_edge_lane_number(self.env.mainlane_edge) if self.obstacle is not None else 0
+        obstacle_num_lanes = zone.lane_count if self.obstacle is not None else 0
+        obstacle_request_from = (
+            0.0  # 回避の要求を出し始める縦位置（障害物の指定位置のマージン手前。Obstacle.request_from）
+        )
         obstacle_placed_pos: float | None = None
         obstacle_target_id: str | None = None  # 位置到達トリガで pos 手前から監視中の車（pos 到達で停止＝障害物化）
         # 区間の終端より先に置く障害物は、障害物のレーンが終端で続く次の edge の車線の上に置く
@@ -128,6 +132,7 @@ class V2Simulation(BaseModel):
             self.obstacle.validate_for(
                 self.env.mainlane_edge, obstacle_num_lanes, self.env.mainlane_length, obstacle_cont
             )
+            obstacle_request_from = self.obstacle.request_from(self.avoidance_margin(), zone)
         # 柱B-2: 障害物 run の方式間比較指標（観測のみ・挙動不変。sidecar CSV へ出力）
         obstacle_metrics = (
             ObstacleMetrics(
@@ -221,7 +226,7 @@ class V2Simulation(BaseModel):
 
                 veh.update_self_observation(zone)  # 自車両の状態更新（区間の中の位置は区間の座標に直す）
                 # TODO: ここ本当に必要か，一回で良いのか？
-                veh.update_activation(self.env.mainlane_edge, self.margin())  # 活性化を一度だけ記録
+                veh.update_activation(self.env.mainlane_edge)  # 活性化を一度だけ記録
                 veh.update_deadline_achievement(self.env.mainlane_edge)  # 締切までに目標到達したら一度だけ記録（F3）
                 veh.update_request_speed()  # 未完了の要求の最低速度（要求個票）
                 active.append(veh)
@@ -273,6 +278,8 @@ class V2Simulation(BaseModel):
                     obstacle_num_lanes,
                     self.env.through_lanes,
                     self.env.mainlane_length,
+                    obstacle_request_from,
+                    self.margin(),
                 )
             if obstacle_metrics is not None:
                 obstacle_metrics.step(active, self.env.mainlane_edge)
@@ -286,7 +293,7 @@ class V2Simulation(BaseModel):
                 # 車側の実測: 各車は自分の状態と要求を毎 step 知っている（通信を通さない）。Layer2 はこれで動く
                 t_start = time.perf_counter_ns()  # 調停の計算時間: 状態の取りまとめ → 鍵（Phase A）→ 割当（Phase B）
                 snap = Snapshot.capture(active, current_time, self.env.mainlane_edge)
-                local_requests = LCRequest.build_all(snap, self.margin(), self.env.ramp_lanes)
+                local_requests = LCRequest.build_all(snap, self.env.ramp_lanes)
                 t_built = time.perf_counter_ns()
                 local_keyed = self._order_requests(local_requests)
                 t_keyed = time.perf_counter_ns()
@@ -305,7 +312,7 @@ class V2Simulation(BaseModel):
                     keyed = local_keyed
                     if rsu_snap is not snap:
                         t_start = t_view  # 路側機が届いた報告から取りまとめる
-                        requests = LCRequest.build_all(rsu_snap, self.margin(), self.env.ramp_lanes)
+                        requests = LCRequest.build_all(rsu_snap, self.env.ramp_lanes)
                         t_built = time.perf_counter_ns()
                         keyed = self._order_requests(requests)
                         t_keyed = time.perf_counter_ns()
@@ -455,6 +462,11 @@ class V2Simulation(BaseModel):
         """要求を出し始める位置（締切の何 m 手前か）。指定が無ければ環境の既定値。"""
         return self.activation_margin if self.activation_margin is not None else self.env.default_activation_margin()
 
+    def avoidance_margin(self) -> float:
+        """突発障害物の回避の要求を出し始める位置（障害物の指定位置の何 m 手前か）。指定が無ければ ACTIVATION_MARGIN。
+        環境の既定（``margin``。合流・織り込みでは区間の長さ）には依らない。"""
+        return self.activation_margin if self.activation_margin is not None else ACTIVATION_MARGIN
+
     def _order_requests(self, requests: list[LCRequest]) -> list[KeyedRequest]:
         """Phase A: 要求を調停ポリシーの順に並べる（EDF＝鍵昇順＝dist 小から／優先度なし＝発生順）。"""
         if self.policy is Policy.EDF:
@@ -470,6 +482,7 @@ class V2Simulation(BaseModel):
         print(
             f"[env] mainlane {self.env.mainlane_edge}{edges}: measured length {zone.length:.2f} m, "
             f"activation margin {self.margin():.1f} m"
+            + (f", approach {zone.approach.edge} (range starts at {zone.range_start:.1f} m)" if zone.approach else "")
         )
         for group, rate in self.env.group_rates(self.total_inflow, self.mlc_ratio):
             k = int((self.simulation_time / 3600) * rate)
@@ -517,7 +530,13 @@ class V2Simulation(BaseModel):
             )
             operations: list[LCOperation] = []
             if group.target_lane is not None and group.deadline_pos is not None:
-                operations.append(LCOperation(target_lane=group.target_lane, deadline_pos=group.deadline_pos))
+                operations.append(
+                    LCOperation(
+                        target_lane=group.target_lane,
+                        deadline_pos=group.deadline_pos,
+                        request_from=LCOperation.request_start(group.deadline_pos, self.margin()),
+                    )
+                )
             self.vehicles.append(
                 V2CAV(
                     id=str(self.veh_id),

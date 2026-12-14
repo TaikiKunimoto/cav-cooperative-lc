@@ -156,6 +156,7 @@ class Layer2:
         changed: set[str] = set()  # 今stepで車線を移った要求車
         unresolved: list[LCRequest] = []  # 通常挿入が不可だった要求（処理順を保持）
         checks: dict[str, InsertionCheck] = {}  # 通常挿入が不可だった要求の、前後どちらの隙間が足りなかったか
+        waiting: set[str] = set()  # 今は車線を移れない（つなぎ目の内部レーン・目標の車線が無い edge にいる）要求車
         for req in Layer2._processing_order(req_by_id):  # 既定は EDF 順（鍵昇順）
             requester = by_id.get(req.veh_id)
             if requester is None:
@@ -167,7 +168,15 @@ class Layer2:
             target_lane = Safety.next_lane(req)
             sumo_target = requester.sumo_lane_for(target_lane)
             if sumo_target is None:
-                # 区間のつなぎ目（内部レーン）にいる、または今いる edge に目標の車線が無い（複数の edge の区間のみ）
+                # 今は移れない: 区間のつなぎ目（内部レーン）にいる、または今いる edge に目標の車線が無い（複数の edge の区間と、
+                # 区間の手前の本線）。挿入判定・整列はせず（目標の車線の隣の車を引けない）、要求は出したまま締切前の保持は続ける。
+                # 判定していない側は足りているものとして放送する（提供車は要求車の後ろに隙間を保つ）
+                unresolved.append(req)
+                checks[req.veh_id] = InsertionCheck(front_ok=True, rear_ok=True)
+                waiting.add(req.veh_id)
+                comm.publish(
+                    Layer2._coop_message(requester, req, target_lane, checks[req.veh_id], False, keys[req.veh_id])
+                )
                 continue
             check = Layer2._insertion_check_live(requester.id, requester.speed, target_lane < req.current_lane)
             # 加速の途中の合流車・障害物の手前の車は入らない（整列のために判定の結果だけ残す）
@@ -195,7 +204,7 @@ class Layer2:
             handled.add(req.veh_id)
             check = checks[req.veh_id]
             # 目標レーンのスロットに自分を縦方向で整列させ、挿入成功率を上げる（障害物の手前の車はしない）
-            if not req.blocked:
+            if not req.blocked and req.veh_id not in waiting:
                 Layer2._requester_align_to_slot(requester, req, check, by_id)
             if Layer2._hold_pos(req) - req.current_pos <= Safety.hold_region():
                 # 締切間近でなお挿入不可: 保持の位置で止まれる速度を上限にして lane-drop 端の急停止を防ぐ（整列は続ける）
@@ -571,10 +580,11 @@ class Layer2:
     def _tied_behind(nid: str, requester: V2CAV) -> bool:
         """目標車線の先行として返った車 ``nid`` が、要求車と縦位置がちょうど同じで、前後の決め方（``Safety.is_behind``。
         車両 ID の大きい方が後ろ）では後ろの車か。SUMO は縦位置が同じ隣の車をどちらからも先行として返す。"""
-        if requester.lane_pos is None or traci.vehicle.getRoadID(nid) != requester.road:
+        # nid は SUMO の値で返るので、区間の座標ではなく SUMO の edge・縦位置で比べる（区間の始まりが 0 でない edge でも合う）
+        if requester.sumo_lane_pos is None or traci.vehicle.getRoadID(nid) != requester.sumo_road:
             return False
         pos = float(traci.vehicle.getLanePosition(nid))
-        return pos == requester.lane_pos and Safety.is_behind(pos, nid, requester.lane_pos, requester.id)
+        return pos == requester.sumo_lane_pos and Safety.is_behind(pos, nid, requester.sumo_lane_pos, requester.id)
 
     @staticmethod
     def _requester_align_to_slot(
