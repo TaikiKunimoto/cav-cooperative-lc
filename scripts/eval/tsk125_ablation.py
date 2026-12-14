@@ -27,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tsk125_figures as tf
 
 # 並び順: 提案 → 要素を 1 つ抜いた変種 → パラメータ変更 → 既存の比較対象（抜く量が大きい順）
-# noswap は 10/20 にスワップを削除する前の結果（scripts/eval/out/tsk125）を描くために残す
+# noswap は 10/20 にスワップを削除する前の結果（scripts/eval/out/tsk125）を、noorder は対向の 2 台の順番を
+# 削除する（TSK-183）前の結果を描くために残す
 VARIANT_ORDER = [
     "edf",
     "noyield",

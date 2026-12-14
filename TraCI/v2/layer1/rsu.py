@@ -56,7 +56,7 @@ class RSU:
     def arbitrate(keyed: list[KeyedRequest], snap: Snapshot) -> list[Assignment]:
         """Phase B。鍵昇順（dist小から）に提供車を占有印つきで確保し、割当のリストを返す。"""
         if COOP_YIELD <= 0:
-            return []  # 要素の除去: 提供車を割り当てない（要求車は自力挿入・対向の順番・整列・保持のみ）
+            return []  # 要素の除去: 提供車を割り当てない（要求車は自力挿入・整列・保持のみ）
         request_key: dict[str, Key] = {req.veh_id: key for key, req in keyed}
         claimed: set[str] = set()
         assignments: list[Assignment] = []
@@ -100,7 +100,7 @@ class RSU:
             members = snap.lane_members.get(f"{snap.mainlane_edge}_{req.current_lane + step}", [])  # 縦位置降順
             for vid in members:
                 o = snap.obs[vid]
-                if o.lane_pos is None or o.lane_pos >= req.current_pos:
+                if o.lane_pos is None or not Safety.is_behind(o.lane_pos, vid, req.current_pos, req.veh_id):
                     continue  # 後続（自分より後ろ）のみ
                 if o.is_obstacle:
                     continue  # 障害物（停止車両）は gap を作れないので提供車にしない
@@ -127,8 +127,8 @@ class RSU:
         viable: list[str] = []
         for vid in members:
             o = snap.obs[vid]
-            if o.lane_pos is None or o.lane_pos >= req.current_pos:
-                continue  # 後続（自分より後ろ）のみ
+            if o.lane_pos is None or not Safety.is_behind(o.lane_pos, vid, req.current_pos, req.veh_id):
+                continue  # 後続（自分より後ろ。同じ縦位置なら車両 ID の大きい方）のみ
             if o.is_obstacle:
                 continue  # 障害物（停止車両）は gap を作れないので提供車にしない
             if o.yield_cooldown_until > snap.sim_time:
@@ -141,14 +141,20 @@ class RSU:
             if other_key is not None and other_key < my_key:
                 RuleTrace.hit("gate:rsu:skip_higher_priority")
                 continue  # 相手が自分より緊急（鍵上位）→ 譲ってもらえない。要求なし車は常に譲れる
-            # 自分の車線を目指す対向の要求車も、鍵が下位なら提供車になる（Layer2 の対向の順番でも自分の後ろへ下がる）
+            # 自分の車線を目指す対向の要求車も、鍵が下位なら提供車になる（対向の 2 台にも専用の規則は無く、ほかの組と同じく譲る。layer2/pair_executor.py の冒頭）
             viable.append(vid)
 
         if SIMPLE_PAIR >= 6:
             # 要求車のすぐ後ろ（間に車がいない）の 1 台だけを候補にする。その後ろの車が下がっても、空くのは間の車の
             # 後ろで要求車の後ろは空かないので選ばない（すぐ後ろの車が取られている・譲れないなら誰も選ばない）
             behind = next(
-                (vid for vid in members if (p := snap.obs[vid].lane_pos) is not None and p < req.current_pos), None
+                (
+                    vid
+                    for vid in members
+                    if (p := snap.obs[vid].lane_pos) is not None
+                    and Safety.is_behind(p, vid, req.current_pos, req.veh_id)
+                ),
+                None,
             )
             if behind is not None and behind not in viable:
                 RuleTrace.hit("gate:rsu6:behind_not_viable")

@@ -353,7 +353,7 @@ class V2Simulation(BaseModel):
                 for veh in active:
                     rule = veh.apply_speed_command()
                     self.speed_rule_counts[rule] = self.speed_rule_counts.get(rule, 0) + 1
-                    veh.record_wait_rule(rule)  # 保持・対向の順番で速度が決まった step を要求ごとに数える（要求個票）
+                    veh.record_wait_rule(rule)  # 保持で速度が決まった step を要求ごとに数える（要求個票）
                     if speed_log is not None:
                         speed_log.write(current_time, veh)
 

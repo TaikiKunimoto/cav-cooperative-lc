@@ -60,11 +60,10 @@ class LCOperation(BaseModel):
     completion_time: float | None = None  # 締切内完了の時刻（完了余裕 margin 評価用。未完了なら None）
     completion_pos: float | None = None  # 締切内完了時の縦位置（margin = deadline_pos − completion_pos）
     # 締切の手前で待った記録（要求個票用。挙動には使わない）。step 数は、この操作が要求を出している間に
-    # 採用された速度の規則で数える（保持＝Layer2 の締切前の保持、対向の順番＝低い方が高い方の後ろへ下がる）
+    # 採用された速度の規則で数える（保持＝Layer2 の締切前の保持）
     hold_time: float | None = None  # 保持の上限が初めて採用された時刻（採用されなければ None）
     hold_pos: float | None = None  # そのときの縦位置
     hold_steps: int = 0  # 保持の上限が採用された step 数
-    order_steps: int = 0  # 対向の順番の上限が採用された step 数
     min_speed: float | None = None  # 活性化から完了までの最低速度 [m/s]（完了した step は含めない）
     # 活性化から完了までに速度が YIELD_MIN_SPEED（1 m/s。「譲って止まる」の判定と同じ値）未満だった時間 [s]。
     # min_speed と同じ窓（活性化済みで未完了の step。完了した step は含めない）を 1 step = TIME_STEP ずつ数える
@@ -113,14 +112,14 @@ class LCRequest(BaseModel):
 
     @property
     def defers_lane_change(self) -> bool:
-        """今は車線を移らない要求か（加速の途中か、障害物の手前）。提供車の割当・車線変更・対向の順番から外す。"""
+        """今は車線を移らない要求か（加速の途中か、障害物の手前）。提供車の割当・車線変更から外す。"""
         return self.accelerating or self.blocked
 
     @property
     def end_pos(self) -> float:
         """前端が行ける最後の位置: 締切（STAGE_HOLD のときは次の 1 段の締切）か、自分の車線の前の障害物の後端の
         minGap 手前の近い方（回避の締切は障害物の前端なので、障害物の車体の分だけ先になっている）。保持の位置
-        （締切の手前で止まって待つ位置）はこの HOLD_END_MARGIN 手前。協調車両の選び方・対向の順番・保持で同じ位置を使う。"""
+        （締切の手前で止まって待つ位置）はこの HOLD_END_MARGIN 手前。協調車両の選び方・保持で同じ位置を使う。"""
         end = self.stage_deadline if STAGE_HOLD > 0 else self.deadline_pos
         return end if self.obstacle_end is None else min(end, self.obstacle_end)
 
