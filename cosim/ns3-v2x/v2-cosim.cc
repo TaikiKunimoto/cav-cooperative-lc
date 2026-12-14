@@ -68,10 +68,12 @@
 #include <algorithm>
 #include <bitset>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -425,6 +427,217 @@ private:
 /**
  * Node pool, vehicle <-> node mapping, and the per-step exchange with v2.
  */
+/**
+ * Communication quality records of a run (written when recordsPrefix is given):
+ * - <prefix>_prr.csv: per message kind and 50 m distance bin, the receiver-transmissions and how many of them were
+ *   reported to v2 (received within maxLatency). Distance (horizontal) between the sender and the receiver when the
+ *   message is handed to the socket. Uplink: the RSU; downlink and v2v: every vehicle on the road (v2v: but the sender)
+ * - <prefix>_latency.csv: per message kind and distance bin, the latency histogram of those receptions (1 ms bins)
+ * - <prefix>_occupancy.csv: per 100 ms (1000 slots / 2^numerology frames), the sidelink resources (slot x subchannel)
+ *   that some transmission used (initial transmissions and retransmissions of all nodes), out of all of them
+ * A pair whose receiver or sender leaves the road before the message is received is not counted.
+ */
+class CommRecords
+{
+public:
+  static constexpr double kBinM = 50.0;
+  static constexpr size_t kBins = 41; // 0-50 m, ..., 1950-2000 m, 2000 m and more
+  static constexpr size_t kKinds = static_cast<size_t> (MsgKind::Cam) + 1; // index = MsgKind (0 and Cam unused)
+
+  CommRecords (uint32_t maxLatencyMs, uint16_t numerology)
+      : m_maxMs (maxLatencyMs),
+        m_slotsPerWindow (100u << numerology),
+        m_slotsPerSubframe (1u << numerology),
+        m_sent (kKinds * kBins, 0),
+        m_received (kKinds * kBins, 0),
+        m_latency (kKinds * kBins * (maxLatencyMs + 1), 0)
+  {
+  }
+
+  static uint8_t
+  Bin (const Vector &a, const Vector &b)
+  {
+    double d = std::hypot (a.x - b.x, a.y - b.y);
+    return static_cast<uint8_t> (std::min<double> (kBins - 1, std::floor (d / kBinM)));
+  }
+
+  void
+  Sent (MsgKind kind, uint8_t bin)
+  {
+    ++m_sent[Index (kind, bin)];
+  }
+
+  void
+  Unsent (MsgKind kind, uint8_t bin)
+  {
+    --m_sent[Index (kind, bin)];
+  }
+
+  void
+  Received (MsgKind kind, uint8_t bin, int64_t latencyUs)
+  {
+    ++m_received[Index (kind, bin)];
+    uint64_t ms = std::min<uint64_t> (m_maxMs, static_cast<uint64_t> (std::max<int64_t> (0, latencyUs)) / 1000);
+    ++m_latency[Index (kind, bin) * (m_maxMs + 1) + ms];
+  }
+
+  // trace NrSlUeMac::SlPscchScheduling: one PSCCH/PSSCH transmission of a node
+  void
+  Scheduled (SlPscchUeMacStatParameters p)
+  {
+    if (m_totalSubCh == 0)
+      {
+        m_totalSubCh = p.totalSubChannels;
+        m_used.assign (static_cast<size_t> (m_slotsPerWindow) * m_totalSubCh, false);
+      }
+    uint64_t slot = (static_cast<uint64_t> (p.frameNum) * 10 + p.subframeNum) * m_slotsPerSubframe + p.slotNum;
+    uint64_t window = slot / m_slotsPerWindow;
+    while (m_window < window)
+      {
+        CloseWindow ();
+      }
+    size_t base = static_cast<size_t> (slot % m_slotsPerWindow) * m_totalSubCh;
+    uint32_t end = std::min<uint32_t> (m_totalSubCh, p.slPsschSubChStart + p.slPsschSubChLength);
+    for (uint32_t s = p.slPsschSubChStart; s < end; ++s)
+      {
+        ++m_uses;
+        if (!m_used[base + s])
+          {
+            m_used[base + s] = true;
+            ++m_usedCount;
+          }
+      }
+  }
+
+  void
+  Write (const std::string &prefix)
+  {
+    if (m_totalSubCh > 0)
+      {
+        CloseWindow (); // the window of the last transmission
+      }
+    std::ofstream prr (prefix + "_prr.csv");
+    prr << "kind,dist_from_m,dist_to_m,sent,received\n";
+    std::ofstream latency (prefix + "_latency.csv");
+    latency << "kind,dist_from_m,latency_ms,count\n";
+    for (MsgKind kind : {MsgKind::Uplink, MsgKind::Downlink, MsgKind::V2v})
+      {
+        for (size_t bin = 0; bin < kBins; ++bin)
+          {
+            size_t i = Index (kind, static_cast<uint8_t> (bin));
+            if (m_sent[i] == 0 && m_received[i] == 0)
+              {
+                continue;
+              }
+            prr << KindName (kind) << "," << bin * kBinM << ",";
+            if (bin + 1 < kBins)
+              {
+                prr << (bin + 1) * kBinM;
+              }
+            prr << "," << m_sent[i] << "," << m_received[i] << "\n";
+            for (uint32_t ms = 0; ms <= m_maxMs; ++ms)
+              {
+                uint64_t count = m_latency[i * (m_maxMs + 1) + ms];
+                if (count > 0)
+                  {
+                    latency << KindName (kind) << "," << bin * kBinM << "," << ms << "," << count << "\n";
+                  }
+              }
+          }
+      }
+    std::ofstream occupancy (prefix + "_occupancy.csv");
+    occupancy << "window_start_s,used,uses,resources\n";
+    uint64_t resources = static_cast<uint64_t> (m_slotsPerWindow) * m_totalSubCh;
+    for (size_t w = 0; w < m_windows.size (); ++w)
+      {
+        occupancy << w / 10 << "." << w % 10 << "," << m_windows[w].first << "," << m_windows[w].second << ","
+                  << resources << "\n";
+      }
+  }
+
+  // latency percentiles [ms] per kind (all distances) and the mean / max occupancy, for the run summary
+  void
+  PrintSummary (std::ostream &os) const
+  {
+    for (MsgKind kind : {MsgKind::Uplink, MsgKind::Downlink, MsgKind::V2v})
+      {
+        std::vector<uint64_t> hist (m_maxMs + 1, 0);
+        uint64_t total = 0;
+        for (size_t bin = 0; bin < kBins; ++bin)
+          {
+            size_t i = Index (kind, static_cast<uint8_t> (bin));
+            for (uint32_t ms = 0; ms <= m_maxMs; ++ms)
+              {
+                hist[ms] += m_latency[i * (m_maxMs + 1) + ms];
+                total += m_latency[i * (m_maxMs + 1) + ms];
+              }
+          }
+        os << " latency_ms_" << KindName (kind) << "_p50/p90/p99=" << Percentile (hist, total, 0.50) << "/"
+           << Percentile (hist, total, 0.90) << "/" << Percentile (hist, total, 0.99);
+      }
+    double sum = 0.0;
+    double max = 0.0;
+    uint64_t resources = static_cast<uint64_t> (m_slotsPerWindow) * m_totalSubCh;
+    for (const auto &w : m_windows)
+      {
+        double share = resources > 0 ? static_cast<double> (w.first) / resources : 0.0;
+        sum += share;
+        max = std::max (max, share);
+      }
+    os << " occupancy_mean=" << (m_windows.empty () ? 0.0 : sum / m_windows.size ()) << " occupancy_max=" << max;
+  }
+
+private:
+  static size_t
+  Index (MsgKind kind, uint8_t bin)
+  {
+    return static_cast<size_t> (kind) * kBins + bin;
+  }
+
+  static std::string
+  Percentile (const std::vector<uint64_t> &hist, uint64_t total, double q)
+  {
+    if (total == 0)
+      {
+        return "-";
+      }
+    uint64_t rank = static_cast<uint64_t> (std::ceil (q * total));
+    uint64_t seen = 0;
+    for (size_t ms = 0; ms < hist.size (); ++ms)
+      {
+        seen += hist[ms];
+        if (seen >= rank)
+          {
+            return std::to_string (ms);
+          }
+      }
+    return std::to_string (hist.size () - 1);
+  }
+
+  void
+  CloseWindow ()
+  {
+    m_windows.emplace_back (m_usedCount, m_uses);
+    std::fill (m_used.begin (), m_used.end (), false);
+    m_usedCount = 0;
+    m_uses = 0;
+    ++m_window;
+  }
+
+  uint32_t m_maxMs;
+  uint32_t m_slotsPerWindow;
+  uint32_t m_slotsPerSubframe;
+  std::vector<uint64_t> m_sent;     // [kind][bin]
+  std::vector<uint64_t> m_received; // [kind][bin]
+  std::vector<uint64_t> m_latency;  // [kind][bin][ms]
+  uint32_t m_totalSubCh{0};
+  std::vector<bool> m_used; // [slot in the window][subchannel]
+  uint64_t m_window{0};
+  uint32_t m_usedCount{0};
+  uint32_t m_uses{0};
+  std::vector<std::pair<uint32_t, uint32_t>> m_windows; // (used resources, uses) per window
+};
+
 class V2Cosim
 {
 public:
@@ -441,8 +654,9 @@ public:
   };
 
   V2Cosim (const NodeContainer &pool, Ptr<Node> rsu, const std::vector<Ipv4Address> &groupByKind,
-           const std::vector<uint16_t> &portByKind, const Options &options)
-      : m_options (options)
+           const std::vector<uint16_t> &portByKind, const Options &options, CommRecords *records)
+      : m_options (options),
+        m_records (records)
   {
     auto onRx = [this] (uint32_t msgId, MsgKind kind, const std::string &receiver) { OnRx (msgId, kind, receiver); };
     for (uint32_t i = 0; i < pool.GetN (); ++i)
@@ -515,6 +729,7 @@ public:
     m_free.push_back (index);
     m_index.erase (it);
     m_phase.erase (vehicleId);
+    ForgetPairsOf (vehicleId);
   }
 
   // "R s": receptions since the previous block, before the TraCI step that brings SUMO to step s
@@ -589,6 +804,7 @@ public:
         m_sent[msgId] = Simulator::Now () + delay;
         if (delay.IsZero ())
           {
+            RecordTx (app, sender, msgId, kind);
             app->Transmit (msgId, kind, size);
           }
         else
@@ -618,6 +834,10 @@ public:
     if (m_phaseRng)
       {
         os << " phase_delayed=" << m_phaseDelayed << " phase_dropped=" << m_phaseDropped;
+      }
+    if (m_records != nullptr)
+      {
+        m_records->PrintSummary (os);
       }
     os << " finished=" << (m_finishReason.empty () ? "no" : m_finishReason) << std::endl;
   }
@@ -665,6 +885,7 @@ private:
         m_sent.erase (msgId);
         return;
       }
+    RecordTx (app, sender, msgId, kind);
     app->Transmit (msgId, kind, size);
   }
 
@@ -691,6 +912,73 @@ private:
     std::ostringstream line;
     line << msgId << " " << receiver << " " << latency.GetMicroSeconds ();
     m_rxLines.push_back (line.str ());
+    auto tx = m_tx.find (msgId);
+    if (tx != m_tx.end ())
+      {
+        auto pair = tx->second.pending.find (receiver);
+        if (pair != tx->second.pending.end ())
+          {
+            m_records->Received (kind, pair->second, latency.GetMicroSeconds ());
+            tx->second.pending.erase (pair);
+          }
+      }
+  }
+
+  // records: the receivers of a message and their distance bins, when the message is handed to the socket
+  void
+  RecordTx (Ptr<CosimApp> app, const std::string &sender, uint32_t msgId, MsgKind kind)
+  {
+    if (m_records == nullptr || kind == MsgKind::Cam)
+      {
+        return;
+      }
+    Vector from = app->GetNode ()->GetObject<MobilityModel> ()->GetPosition ();
+    TxRecord &tx = m_tx[msgId];
+    tx.kind = kind;
+    tx.sender = sender;
+    auto add = [&] (const std::string &receiver, Ptr<CosimApp> to) {
+      uint8_t bin = CommRecords::Bin (from, to->GetNode ()->GetObject<MobilityModel> ()->GetPosition ());
+      tx.pending[receiver] = bin;
+      m_records->Sent (kind, bin);
+    };
+    if (kind == MsgKind::Uplink)
+      {
+        add (kRsuId, m_rsuApp);
+        return;
+      }
+    for (const auto &[vehicle, index] : m_index)
+      {
+        if (vehicle != sender)
+          {
+            add (vehicle, m_apps[index]);
+          }
+      }
+  }
+
+  // records: a vehicle left the road; its pairs whose reception is still open are not counted
+  void
+  ForgetPairsOf (const std::string &vehicleId)
+  {
+    for (auto it = m_tx.begin (); it != m_tx.end ();)
+      {
+        TxRecord &tx = it->second;
+        if (tx.sender == vehicleId)
+          {
+            for (const auto &[receiver, bin] : tx.pending)
+              {
+                m_records->Unsent (tx.kind, bin);
+              }
+            it = m_tx.erase (it);
+            continue;
+          }
+        auto pair = tx.pending.find (vehicleId);
+        if (pair != tx.pending.end ())
+          {
+            m_records->Unsent (tx.kind, pair->second);
+            tx.pending.erase (pair);
+          }
+        ++it;
+      }
   }
 
   void
@@ -699,7 +987,15 @@ private:
     Time now = Simulator::Now ();
     for (auto it = m_sent.begin (); it != m_sent.end ();)
       {
-        it = now - it->second > m_options.maxLatency ? m_sent.erase (it) : std::next (it);
+        if (now - it->second > m_options.maxLatency)
+          {
+            m_tx.erase (it->first); // its open pairs stay counted as not received
+            it = m_sent.erase (it);
+          }
+        else
+          {
+            ++it;
+          }
       }
   }
 
@@ -718,7 +1014,16 @@ private:
     Simulator::Stop ();
   }
 
+  struct TxRecord
+  {
+    MsgKind kind{MsgKind::Cam};
+    std::string sender;
+    std::unordered_map<std::string, uint8_t> pending; // receiver -> distance bin, until it is received
+  };
+
   Options m_options;
+  CommRecords *m_records; // null: no records
+  std::unordered_map<uint32_t, TxRecord> m_tx; // records: messages within maxLatency
   BridgeLink m_link;
   std::vector<Ptr<CosimApp>> m_apps;
   Ptr<CosimApp> m_rsuApp;
@@ -770,6 +1075,7 @@ main (int argc, char *argv[])
   uint16_t rriCamMs = 0;
   double maxLossDb = 150.0; // receivers beyond this path loss are skipped (parked pool nodes are far beyond it)
   std::string summaryFile;
+  std::string recordsPrefix; // empty: no communication quality records
   bool uplinkPhase = true; // each vehicle sends its uplink messages at its own phase within the step
   bool v2vPhase = true;    // same for its v2v messages
   double phasePeriodMs = 0.0; // phases ~ U[0, phasePeriodMs) (0: stepLength)
@@ -837,6 +1143,10 @@ main (int argc, char *argv[])
   cmd.AddValue ("rriCamMs", "SPS reservation interval of background CAM packets [ms] (0: ReservationPeriod)", rriCamMs);
   cmd.AddValue ("maxLossDb", "The spectrum channel skips receivers with a larger path loss [dB]", maxLossDb);
   cmd.AddValue ("summaryFile", "Append the run summary to this file", summaryFile);
+  cmd.AddValue ("recordsPrefix",
+                "Write the communication quality records to <prefix>_prr.csv, _latency.csv and _occupancy.csv "
+                "(empty: none)",
+                recordsPrefix);
   cmd.AddValue ("uplinkPhase", "Each vehicle sends its uplink messages at its own phase within the step", uplinkPhase);
   cmd.AddValue ("v2vPhase", "Each vehicle sends its v2v messages at its own phase within the step", v2vPhase);
   cmd.AddValue ("phasePeriodMs", "Send phases are drawn from U[0, phasePeriodMs) [ms] (0: stepLength)", phasePeriodMs);
@@ -1190,7 +1500,20 @@ main (int argc, char *argv[])
                 << (uplinkPhase ? " uplink" : "") << (v2vPhase ? " v2v" : "") << " (stream " << phaseStream << ")"
                 << std::endl;
     }
-  V2Cosim cosim (pool, rsu, groupByKind, portByKind, options);
+  std::unique_ptr<CommRecords> records;
+  if (!recordsPrefix.empty ())
+    {
+      records = std::make_unique<CommRecords> (static_cast<uint32_t> (maxLatencyMs), numerologyBwpSl);
+      for (uint32_t i = 0; i < allSlUesNetDevices.GetN (); ++i)
+        {
+          bool connected = DynamicCast<NrUeNetDevice> (allSlUesNetDevices.Get (i))
+                               ->GetMac (0)
+                               ->TraceConnectWithoutContext ("SlPscchScheduling",
+                                                             MakeCallback (&CommRecords::Scheduled, records.get ()));
+          NS_ABORT_MSG_IF (!connected, "cannot connect to the SlPscchScheduling trace of the sidelink MAC");
+        }
+    }
+  V2Cosim cosim (pool, rsu, groupByKind, portByKind, options, records.get ());
   cosim.Link ().Connect (bridgePort, connectTimeout);
   std::cout << "v2-cosim: connected to the v2 bridge on port " << bridgePort << std::endl;
   cosim.SendRx (); // "R 1" (nothing sent yet), before SumoSetup brings SUMO to step 1
@@ -1217,6 +1540,10 @@ main (int argc, char *argv[])
   Simulator::Stop (Seconds (simTime));
   Simulator::Run ();
 
+  if (records)
+    {
+      records->Write (recordsPrefix);
+    }
   cosim.PrintSummary (std::cout);
   if (!summaryFile.empty ())
     {

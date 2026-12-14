@@ -183,6 +183,8 @@ def main() -> None:
         binary = args.ns3_bin.resolve() if args.ns3_bin else ns3_binary(args.ns3_dir)
         peer_cmd = [str(binary), f"--sumoPort={sumo_port}", f"--bridgePort={bridge_port}"]
         peer_cmd += [f"--rsuX={rsu_x:.2f}", f"--rsuY={rsu_y:.2f}", f"--summaryFile={out / (name + '__ns3.txt')}"]
+        # 通信品質の記録（距離ごとの届き方・遅延・資源の使用率）
+        peer_cmd += [f"--recordsPrefix={out / (name + '__ns3')}"]
         peer_cmd += [f"--{arg}" for arg in args.ns3_arg]
         lib_dir = args.ns3_dir / "build" / "lib"
         peer_env = {**os.environ, "LD_LIBRARY_PATH": f"{lib_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}"}
