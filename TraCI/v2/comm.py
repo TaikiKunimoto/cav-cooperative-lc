@@ -9,8 +9,8 @@
 
 各チャネルは一方向の遅延（step の整数倍）と，受信者ごとのロス率を持つ。ロスは既定では送信ごとに独立で，
 ``burst``（直前の step に落ちたとき次も落ちる確率 P(L|L)）を与えると，送信者と受信者の組ごとに続けて落ちる
-（2 状態の Gilbert モデル。``LinkLossChain``）。受信者は，届いたメッセージのうち最も新しいものを使い，届いてから
-TTL を超えたものは古いとして捨てる（使う時点の情報の古さは最大で遅延 ＋ TTL）。どのメッセージが誰に届くかは
+（2 状態の Gilbert モデル。``LinkLossChain``）。受信者は，届いたメッセージのうち最も新しいものを使い，生成（送信）から
+TTL を超えたものは古いとして捨てる（使う時点の情報の古さは最大で TTL。遅延が TTL を超えると届いた時点で古い）。どのメッセージが誰に届くかは
 （シード, チャネル, 送信者, 受信者, step）のハッシュで決める。乱数列を消費しないので，交通の乱数にも，
 受信の問い合わせの順番や回数にも影響されない。
 
@@ -76,11 +76,11 @@ class Channel(StrEnum):
 
 @dataclass(frozen=True)
 class ChannelSpec:
-    """1 つの通信路の条件（一方向遅延・ロス率・続けて落ちる度合い・届いた情報を使い続ける時間）。"""
+    """1 つの通信路の条件（一方向遅延・ロス率・続けて落ちる度合い・情報を使える期限）。"""
 
     delay: float  # [s] 一方向遅延。TIME_STEP の整数倍
     loss: float  # 受信者ごとの平均のロス率。0 以上 1 未満
-    ttl: float  # [s] 届いてから使い続ける時間。TIME_STEP の整数倍
+    ttl: float  # [s] 生成（送信）から情報を使える時間。TIME_STEP の整数倍
     # 直前の step に落ちたとき次の step も落ちる確率 P(L|L)（2 状態の Gilbert モデル）。0 は送信ごとに独立なロス。
     # 0 以外はロス率以上 1 未満（ロス率と同じ値は独立なロスと同じ結果になる）
     burst: float = 0.0
@@ -126,7 +126,7 @@ class ChannelSpec:
 
     @property
     def horizon_steps(self) -> int:
-        """送信から何 step 後まで使われうるか（遅延 ＋ TTL）。"""
+        """送信の履歴を残す長さ [step]（遅延 ＋ TTL。使うのは生成から TTL 以内のものだけ）。"""
         return self.delay_steps + self.ttl_steps
 
     @property
@@ -366,7 +366,7 @@ class LossyChannel(Generic[P]):
 
     @property
     def horizon_steps(self) -> int:
-        """送信から何 step 後まで使われうるか（届くまでの遅延 ＋ TTL）。"""
+        """送信の履歴を残す長さ [step]（届くまでの遅延 ＋ TTL。使うのは生成から TTL 以内のものだけ）。"""
         if self._receptions is None:
             return self.spec.horizon_steps
         return self.EXTERNAL_MAX_DELAY_STEPS + self.spec.ttl_steps
@@ -410,7 +410,7 @@ class LossyChannel(Generic[P]):
         return list(self._history)
 
     def latest(self, sender: str, receiver: str, now: int, count: bool = True) -> P | None:
-        """受信者に今の step までに届いたメッセージのうち最新のもの。届いてから TTL を超えたものは返さない。
+        """受信者に今の step までに届いたメッセージのうち最新のもの。生成（送信）から TTL を超えたものは返さない。
 
         ``count`` が False のときは，問い合わせと受け取れなかった数（``stats`` の queries・misses）に数えない。
         """
@@ -420,19 +420,15 @@ class LossyChannel(Generic[P]):
         if hist:
             for sent_step, payload in reversed(hist):
                 age = now - sent_step
-                if age > self.horizon_steps:
-                    break  # これより前の送信はさらに古い
+                if age > self.spec.ttl_steps:
+                    break  # 生成から TTL を超えた（これより前の送信はさらに古い）
                 if self._receptions is None:
                     if age < self.spec.delay_steps or not self._delivered(sender, receiver, sent_step):
                         continue  # まだ届いていない，または届かなかった
-                    arrival = sent_step + self.spec.delay_steps
                 else:
                     found = self._receptions.arrival(sender, sent_step, receiver)
                     if found is None or found > now:
                         continue
-                    arrival = found
-                if now - arrival > self.spec.ttl_steps:
-                    continue  # 届いてから TTL を超えた
                 if count:
                     self.age_steps_total += age
                 return payload
@@ -735,7 +731,7 @@ class CommLayer:
         """各車が受け取っている最新の割当表から，自分が提供車になっている割当を集める（提供車が知っている割当）。
 
         理想通信では路側機が最後に送った割当表そのもの（順番も同じ）。それ以外では，走行中の車の順に，
-        その車に届いた最新の割当表で自分が提供車になっている組を集める。届いてから TTL を超えた表は使わない。
+        その車に届いた最新の割当表で自分が提供車になっている組を集める。生成から TTL を超えた表は使わない。
         """
         if self.downlink.is_ideal:
             return list(self._last_table)
@@ -778,7 +774,7 @@ class CommLayer:
         """受信者に届いている協調メッセージ（送信者ごとに最新の 1 通。自分の送信は含めない）。
 
         理想通信では，要求を出している車は毎 step 送り，その step に届くので，今 step の送信だけを返す（今 step に
-        送っていない車は要求を終えている）。それ以外では，届いてから TTL 以内の最新のものを返す（遅れて届いた
+        送っていない車は要求を終えている）。それ以外では，生成から TTL 以内の最新のものを返す（遅れて届いた
         古い内容を含みうる）。任意の車線変更の問い合わせで，``stats`` の queries・misses には数えない。
         """
         if self.v2v.is_ideal:
