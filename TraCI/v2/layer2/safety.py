@@ -65,7 +65,7 @@ class Safety:
         （rear-end グレーズの防止。停止・微速域では ~0 なので詰まった車列への挿入可能性は保たれる）。
         判定と changeLane 反映の1stepズレに対する ``LC_SAFETY_MARGIN`` も足す（境界挿入の側面衝突防止）。
 
-        挿入判定・対向の 2 台の順番（Layer2）と追従（``V2CAV.control_speed`` の安全車間）がこの 1 本の定義を使う
+        挿入判定（Layer2）と追従（``V2CAV.control_speed`` の安全車間）がこの 1 本の定義を使う
         （層の間で安全の定義を食い違わせない）。
         """
         if MOTION_MODEL > 0:
@@ -160,7 +160,7 @@ class Safety:
 
     @staticmethod
     def hold_region() -> float:
-        """締切前の保持と、対向の順番で位置を残すのを始める、保持の位置までの距離。MOTION_MODEL では前の車を探す
+        """締切前の保持を始める、保持の位置までの距離。MOTION_MODEL では前の車を探す
         範囲と同じ式（最高速度の車が止まった前の車で速度を変え始める距離）、そうでなければ HOLD_MARGIN。"""
         return Safety.leader_lookahead() if MOTION_MODEL > 0 else HOLD_MARGIN
 
@@ -180,6 +180,16 @@ class Safety:
         if MOTION_MODEL > 0:
             return speed <= Safety.reaction_safe_speed(gap, 0.0)
         return speed**2 <= 2 * abs(MAX_DECEL) * gap
+
+    @staticmethod
+    def is_behind(pos: float, veh_id: str, ref_pos: float, ref_id: str) -> bool:
+        """縦位置 ``pos`` の車 ``veh_id`` が、縦位置 ``ref_pos`` の車 ``ref_id`` より後ろか（隣の車線の車どうし。前端で比べる）。
+
+        縦位置がちょうど同じ 2 台（同じ時刻に並んで流入し、同じ速度で走り続けた車など）は、車両 ID の大きい方を後ろとする。
+        どちらも相手を前の車とみなすと、2 台そろって下がり続けて横に並んだまま入れなくなるため。協調車両の候補
+        （``RSU``）とスロット整列（``Layer2``）が同じ前後を使う。挿入判定は使わない（重なっていれば入れない）。
+        """
+        return pos < ref_pos or (pos == ref_pos and int(veh_id) > int(ref_id))
 
     @staticmethod
     def stop_pos_behind(requester_pos: float) -> float:

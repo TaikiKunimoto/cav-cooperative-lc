@@ -2,29 +2,32 @@
 
 挿入が安全（前後二方向 OK）なら ``changeLane`` で瞬時に1段車線変更する。これは**提供車の有無に依らない**：
 目標車線が空（合流先の専用車線・疎な車線など）でも、ギャップが安全なら自力で移れる（provider が居ないと一切動けない
-旧挙動の修正）。安全でない要求は次の 4 つで解消する::
+旧挙動の修正）。安全でない要求は次の 3 つで解消する::
 
-    1. 対向の 2 台の順番 … 隣の車線どうしで互いに相手の車線を目指す 2 台（織込みの構造的な組）は、優先度（EDF の鍵）の
-       低い方が高い方の後ろへ下がり、締切の位置を高い方に残す（加減速だけ）。高い方が入ったあとで低い方が入る。
-       横に重なった 2 台を同じ step に互いの車線へ移す「入れ替え」は、現実の車にできないので使わない。
-    2. 提供車の譲り … 後続側の隙間不足で入れなかった要求に、Phase B の割当提供車が挿入判定と同じ必要量まで
+    1. 提供車の譲り … 後続側の隙間不足で入れなかった要求に、Phase B の割当提供車が挿入判定と同じ必要量まで
        減速だけで（有界に）下がる。前側の不足で入れないときも、要求車が下がる分を提供車の後ろの車の余裕で賄えるなら
        その分まで空ける（YIELD_ON_FRONT）。要求車が止まっていれば、入る場所の手前で HOLD_DECEL で止まれる後続が
        提供車になり（RSU._find_provider）、そこで止まれる速度まで下がる。間の車が通り過ぎたところで要求車が入る。
-    3. 要求車のスロット整列 … 前方の隙間が足りなければ前方隣接車より ALIGN_DELTA 遅く走って後ろへずれ、
+    2. 要求車のスロット整列 … 前方の隙間が足りなければ前方隣接車より ALIGN_DELTA 遅く走って後ろへずれ、
        後方だけ足りなければ前方余地の範囲で ALIGN_DELTA 速く走って前へずれる（提供車の譲りと対称）。
        「前方と同速に合わせる」は横並びを固定し（lane-drop 終端に並んで到達→相互ブロック）、整列しないと
-       進入時に横並びになった車が最後まで入れない。
-    4. 締切前の保持 … 締切 D までの実距離が HOLD_MARGIN 以下の要求車に「D で止まれる速度」を上限として与える。
+       進入時に横並びになった車が最後まで入れない。目標車線の前の車が障害物なら、その後ろへは下がらない
+       （止まった障害物に合わせると自分も横で止まる。自分の車線のまま障害物を越え、その先で入る）。
+    3. 締切前の保持 … 締切 D までの実距離が HOLD_MARGIN 以下の要求車に「D で止まれる速度」を上限として与える。
+
+隣の車線どうしで互いに相手の車線を目指す 2 台（対向の 2 台。織込みの構造的な組）にも、ほかの組と同じ規則を使う
+（専用の規則は無い）。優先度（EDF の鍵）の低い方が高い方の目標車線ですぐ後ろにいれば、路側機がそれを高い方の提供車にし
+（``RSU._find_provider``）、ほかの提供車と同じく譲る。低い方が前にいれば、高い方がスロット整列で後ろへずれる。
+横に重なった 2 台を同じ step に互いの車線へ移す「入れ替え」は、現実の車にできないので使わない。
 
 合流ランプから続く車線（加速車線・補助車線）にいて、本線へ移る速度まで加速している途中の要求車
-（``LCRequest.accelerating``）は、車線変更せず対向の順番にも加わらない（Layer1 も提供車を割り当てない）。整列と保持は続ける。
+（``LCRequest.accelerating``）は、車線変更しない（Layer1 も提供車を割り当てない）。整列と保持は続ける。
 次に入る車線の前方・締切の手前に障害物がいる要求車（``LCRequest.blocked``）も同じ扱いで、そのうえ整列もしない
 （障害物の後ろに止まった車の隙間に合わせると、自分も止まってしまう）。締切前の保持だけを続け、障害物を越えたあとの
 残りの距離で止まれる速度で近づく。
 
-ほかの車の状態（対向の相手・譲る相手の要求車）は、要求車が毎 step 放送する協調メッセージ（車車間。``v2/comm.py``）で
-知る。届いていなければ、その相手には順番を付けず、譲らない。理想通信（遅延 0・ロス 0）ではメッセージが同じ step に届き、
+提供車が譲る相手の要求車の状態は、要求車が毎 step 放送する協調メッセージ（車車間。``v2/comm.py``）で
+知る。届いていなければ譲らない。理想通信（遅延 0・ロス 0）ではメッセージが同じ step に届き、
 通信層が無いときと同じ判断になる。同じ step の確定（``committed``）と、自車線・目標車線の隙間（車載センサ）は通信を通さない。
 
 速度は ``V2CAV.propose`` の候補として出し、``V2CAV.apply_speed_command`` が追従の候補と合わせて毎 step 1 回だけ指令する
@@ -49,16 +52,13 @@ from v2.constants import (
     ALIGN_DELTA,
     COMFORT_DECEL,
     FOLLOW_GAIN,
-    FOLLOW_MIN_DECEL,
     FOLLOW_TAU,
     FRONT_YIELD_LOOKBACK,
     HOLD_DECEL,
     HOLD_END_MARGIN,
-    LC_SAFETY_MARGIN,
     MAX_DECEL,
     MIN_GAP,
     MOTION_MODEL,
-    OPPOSITE_ORDER,
     POSITION_ORDER,
     SIMPLE_PAIR,
     YIELD_GAP_MARGIN,
@@ -116,7 +116,7 @@ class MovingVehicle(Protocol):
 
 
 class Layer2:
-    """Layer2（実行層）：対向の順番・協調減速・スロット整列で gap を確保し、安全なら要求車を瞬時LCする（状態を持たない静的ロジック）。"""
+    """Layer2（実行層）：協調減速・スロット整列で gap を確保し、安全なら要求車を瞬時LCする（状態を持たない静的ロジック）。"""
 
     @staticmethod
     def execute_pairs(
@@ -129,7 +129,7 @@ class Layer2:
         committed: dict[int, list[tuple[float, float]]] | None = None,
     ) -> int:
         """各要求車を EDF 順に処理し、目標車線に十分なギャップがあれば瞬時LC、残る要求は
-        対向の 2 台の順番 → 提供車の協調減速 ＋ 要求車のスロット整列で解消を図る。実行したLC数を返す。
+        提供車の協調減速 ＋ 要求車のスロット整列で解消を図る。実行したLC数を返す。
 
         要求は EDF 順（``req_by_id`` は鍵昇順の keyed から構築済み）に処理し、より緊急な要求車が先にスロットを
         確定する。前後二方向の安全（``_insertion_safe_live``＝getNeighbors でジャンクション跨ぎに実測）が満たされていれば
@@ -143,7 +143,7 @@ class Layer2:
 
         通信（v2/comm.py）: ``assignments`` は提供車が受け取っている割当（理想通信では路側機の割当そのもの）、
         ``req_by_id`` と ``snap`` は車側の今 step の実測、``keys`` は各要求車が自分で計算した調停の鍵。要求車は自力挿入の
-        結果を協調メッセージ（車車間）で放送する。対向の相手と、提供車が譲る相手の状態は、届いた最新のメッセージで知る。
+        結果を協調メッセージ（車車間）で放送する。提供車が譲る相手の状態は、届いた最新のメッセージで知る。
         """
         providers_of: dict[
             str, list[str]
@@ -186,11 +186,6 @@ class Layer2:
                 checks[req.veh_id] = check
             comm.publish(Layer2._coop_message(requester, req, target_lane, check, resolved, keys[req.veh_id]))
 
-        if OPPOSITE_ORDER > 0:
-            for req in unresolved:
-                if not req.defers_lane_change:
-                    Layer2._order_behind_higher(by_id[req.veh_id], req, keys[req.veh_id], comm)
-
         handled: set[str] = set()
         for req in unresolved:
             requester = by_id[req.veh_id]
@@ -199,12 +194,9 @@ class Layer2:
                 Layer2._yield_on_message(provider_id, req.veh_id, by_id, comm, snap.sim_time, changed)
             handled.add(req.veh_id)
             check = checks[req.veh_id]
-            yielding: frozenset[str] = frozenset()  # 自分のために下がる優先度の低い対向の要求車
-            if OPPOSITE_ORDER > 0 and not req.defers_lane_change:
-                yielding = Layer2._lower_staying_behind(requester, req, keys[req.veh_id], comm)
             # 目標レーンのスロットに自分を縦方向で整列させ、挿入成功率を上げる（障害物の手前の車はしない）
             if not req.blocked:
-                Layer2._requester_align_to_slot(requester, req, check, yielding)
+                Layer2._requester_align_to_slot(requester, req, check, by_id)
             if Layer2._hold_pos(req) - req.current_pos <= Safety.hold_region():
                 # 締切間近でなお挿入不可: 保持の位置で止まれる速度を上限にして lane-drop 端の急停止を防ぐ（整列は続ける）
                 Layer2._hold_before_deadline(requester, req)
@@ -223,23 +215,12 @@ class Layer2:
         """Layer2 で要求を処理する順。既定は EDF 順（``req_by_id`` は鍵昇順の keyed から構築済み）。
 
         POSITION_ORDER のときは縦位置の前から（同じ位置なら車両 ID の小さい方から）。同じ step に同じ車線へ入る車の
-        どちらを先に確定するか（``_slot_free``）と、対向の 2 台のどちらが下がるか（``_order_behind_higher``・``_ranks_above``）に効く。
+        どちらを先に確定するか（``_slot_free``）に効く。
         """
         requests = list(req_by_id.values())
         if POSITION_ORDER > 0:
             requests.sort(key=lambda r: (-r.current_pos, int(r.veh_id)))
         return requests
-
-    @staticmethod
-    def _ranks_above(a_key: Key, a_pos: float, a_id: str, b_key: Key, b_pos: float, b_id: str) -> bool:
-        """対向の 2 台の順番で、a を b より上（b が a の後ろへ下がる側）に置くか。``_processing_order`` と同じ順。
-
-        既定は鍵の小さい方（優先度の高い方）が上。POSITION_ORDER のときは縦位置の前の車が上（同じ位置なら車両 ID の
-        小さい方）。
-        """
-        if POSITION_ORDER > 0:
-            return (-a_pos, int(a_id)) < (-b_pos, int(b_id))
-        return a_key < b_key
 
     @staticmethod
     def _coop_message(
@@ -447,159 +428,6 @@ class Layer2:
                 break  # この link では最も手前の 1 台だけ
         return found
 
-    # --- 対向の 2 台の順番（優先度の低い方が下がる） ---
-
-    @staticmethod
-    def _order_behind_higher(low: V2CAV, low_req: LCRequest, low_key: Key, comm: CommLayer) -> None:
-        """隣の車線どうしで互いに相手の車線を目指す 2 台（対向の 2 台）の順番を、優先度（EDF の鍵）で決める（OPPOSITE_ORDER）。
-
-        優先度の低い要求車 ``low`` が、届いた協調メッセージのうち、自分より鍵の小さい（優先度の高い）対向の要求車
-        （未解決で加速の途中でない）ごとに ``_stay_behind`` で後ろへ下がり、高い方が入る場所を自分の前に残す。
-        POSITION_ORDER のときは前の車を高い方として扱う（後ろの車が下がる。``_ranks_above``）。
-        使う操作は加減速だけで車線は変えない（入れ替えのように車体がすり抜けない）。メッセージが届いていない相手には
-        順番を付けない。
-        """
-        low_pos = low_req.current_pos
-        highs = [
-            m
-            for m in comm.coop_received(low.id)
-            if Layer2._ranks_above(m.key, m.lane_pos, m.veh_id, low_key, low_pos, low.id)
-            and Layer2._is_opposite(low_req, m)
-        ]
-        for high in sorted(highs, key=lambda m: m.key):
-            Layer2._stay_behind(low, low_req, high)
-
-    @staticmethod
-    def _lower_staying_behind(high: V2CAV, high_req: LCRequest, high_key: Key, comm: CommLayer) -> frozenset[str]:
-        """優先度の高い要求車 ``high`` のために ``_stay_behind`` で下がる、優先度の低い対向の要求車（高い方の整列で使う）。
-
-        届いた協調メッセージから、低い方が自分を相手に下がる位置にいるか（``_must_stay_behind``）を、低い方と同じ式で
-        判定する（低い方の判断を直接は知らない）。
-        """
-        hold = Layer2._hold_pos(high_req)
-        high_pos = high_req.current_pos
-        return frozenset(
-            low.veh_id
-            for low in comm.coop_received(high.id)
-            if Layer2._ranks_above(high_key, high_pos, high.id, low.key, low.lane_pos, low.veh_id)
-            and Layer2._is_opposite(high_req, low)
-            and Layer2._must_stay_behind(low.lane_pos, low.speed, low.hold_pos, high_pos, high.speed, hold)
-        )
-
-    @staticmethod
-    def _is_opposite(req: LCRequest, other: CoopMessage) -> bool:
-        """隣の車線どうしで、互いに相手の今の車線へ移りたい 2 台か（相手は未解決で、加速の途中でも障害物の手前でもない要求車）。"""
-        return (
-            not other.resolved
-            and not other.accelerating
-            and not other.blocked
-            and other.veh_id != req.veh_id
-            and Safety.next_lane(req) == other.lane
-            and other.next_lane == req.current_lane
-        )
-
-    @staticmethod
-    def _must_stay_behind(
-        low_pos: float, low_speed: float, low_hold: float, high_pos: float, high_speed: float, high_hold: float
-    ) -> bool:
-        """優先度の低い車が ``_stay_behind`` で高い車のために下がるか（``_stay_behind`` の戻り値と同じ判定）。
-
-        高い車の挿入を妨げる位置にいるか、締切前の保持の区間で高い車の入る場所の手前に止まれるときに下がる。止まった
-        高い車の入る場所の手前で止まれず、自分の保持の位置がその 1 台分より先にある車は、下がらずに通り過ぎる。
-        """
-        clearance = Safety.slot_length()  # 1 台分（車長 ＋ minGap ＋ 止まった車どうしの入れる車間）
-        slot = high_hold - clearance  # 低い車が止まってよい一番前
-        can_stop = Safety.can_stop_within(slot - low_pos, low_speed)
-        reserved = can_stop and high_hold - low_pos <= Safety.hold_region()
-        front_gap = (low_pos - VEH_LENGTH) - high_pos - MIN_GAP  # 高い車の前端から低い車の後端まで（minGap 控除済み）
-        if front_gap >= Safety.net_required(high_speed, low_speed):
-            return reserved
-        rear_gap = (high_pos - VEH_LENGTH) - low_pos - MIN_GAP  # 低い車の前端から高い車の後端まで（minGap 控除済み）
-        if rear_gap >= Safety.net_required(low_speed, high_speed) + (0.0 if MOTION_MODEL > 0 else LC_SAFETY_MARGIN):
-            return reserved
-        if rear_gap >= 0.0 or high_speed >= YIELD_MIN_SPEED or low_pos > high_pos:
-            return True
-        return can_stop or low_hold - high_pos < clearance
-
-    @staticmethod
-    def _stay_behind(low: V2CAV, low_req: LCRequest, high: CoopMessage) -> bool:
-        """優先度の低い車を、優先度の高い車（届いた協調メッセージの位置・速度・保持の位置）の後ろへ下げる。
-
-        下げたら True（高い車の側は同じ判定を ``_must_stay_behind`` で行う）。
-
-        締切の位置は高い車に残す: 2 台とも締切まで来ると同じ位置で止まり、前にいた低い車も追いつかれて横に並ぶ。
-        そこで締切前の保持の区間では、低い車は締切の 1 台分手前（車長 ＋ minGap ＋ 余裕 2·LC_SAFETY_MARGIN）で
-        HOLD_DECEL で止まれる速度を上限にする（締切前の保持と同じ形）。高い車が車線変更を終えれば外れる。
-        ただし上限を与えるのは、低い車が最大減速でその位置の手前に止まれるときだけ。止まれない車は通り過ぎる
-        （止まった要求車の入る場所の手前で止まれない後続を提供車に選ばない ``RSU._find_provider`` と同じ考え方）。
-
-        高い車が低い車の車線へ入るには、低い車がその後ろに ``Safety.net_required(v_低, v_高)``（挿入判定の後続側と
-        同じ式）だけ離れているか、前に ``Safety.net_required(v_高, v_低)`` だけ離れている必要がある。後ろ側には
-        1 step 分の余裕 LC_SAFETY_MARGIN を足し、止まるときも挿入判定の 0.5 m に余裕 0.5 m を足した車間を残す。
-
-        - 十分前・十分後ろにいる: 何もしない。
-        - 後ろにいるが近い: 不足に比例して高い車の速度より遅い目標を取る（追従と同じ形。高い車が締切で止まっても、
-          その真横や、高い車が入れない近さでは止まらない）。
-        - 横に重なっている（または前寄り）で高い車が走行中: 高い車の速度 − YIELD_DELTA を目標に YIELD_DECEL 以下で
-          下がって後ろへ回る（提供車の譲りと同じ則）。
-        - 高い車が止まっていて低い車が前寄り: 前へ出て空ける（前が詰まっていれば追従の候補が勝つ）。
-        - 高い車が止まっていて低い車が後ろ寄りで重なっている: 高い車の入る場所の手前で止まれず、自分の保持の位置が
-          その 1 台分より先にあれば、止まらずに通り過ぎる（高い車はそのあと後ろへ入れる）。そうでなければ
-          その場で止まり、それ以上前へ出ない（2 台の保持の位置が同じときは、前へ抜けても高い車の位置を塞ぐため）。
-        """
-        low_pos, high_pos = low_req.current_pos, high.lane_pos
-        high_hold = high.hold_pos  # 高い車が保持で止まる位置
-        clearance = Safety.slot_length()  # 1 台分（車長 ＋ minGap ＋ 止まった車どうしの入れる車間）
-        slot = high_hold - clearance  # 低い車が止まってよい一番前
-        # 低い車が最大減速で slot の手前に止まれるか（止まれない車には位置を残させず、通り過ぎさせる）
-        can_stop = Safety.can_stop_within(slot - low_pos, low.speed)
-        reserved = can_stop and high_hold - low_pos <= Safety.hold_region()
-        if reserved:
-            if MOTION_MODEL > 0:
-                # 保持の位置で止まった高い車を前の車とみなし、協調車両の譲りと同じ式で下がる（止まると入れる車間が残る）。
-                # 止まれることは can_stop で確かめてあるので、足りなければ最大減速で slot の手前に止まる候補も出す
-                high_rear_gap = high_hold - VEH_LENGTH - MIN_GAP - low_pos
-                low.propose("order", Safety.make_room_speed(high_rear_gap, 0.0), COMFORT_DECEL, tag="reserved_comfort")
-                low.propose(
-                    "order", Safety.reaction_safe_speed(slot - low_pos, 0.0), abs(MAX_DECEL), tag="reserved_safe"
-                )
-            else:
-                low.propose("order", math.sqrt(2 * HOLD_DECEL * max(slot - low_pos, 0.0)), abs(MAX_DECEL))
-        front_gap = (low_pos - VEH_LENGTH) - high_pos - MIN_GAP  # 高い車の前端から低い車の後端まで（minGap 控除済み）
-        if front_gap >= Safety.net_required(high.speed, low.speed):
-            return reserved
-        rear_gap = (high_pos - VEH_LENGTH) - low_pos - MIN_GAP  # 低い車の前端から高い車の後端まで（minGap 控除済み）
-        need = Safety.net_required(low.speed, high.speed) + (0.0 if MOTION_MODEL > 0 else LC_SAFETY_MARGIN)
-        if rear_gap >= need:
-            return reserved
-        if rear_gap >= 0.0 and MOTION_MODEL > 0:
-            # 高い車を前の車とみなし、入れる車間より広い車間へ下がる（協調車両の譲りと同じ）
-            low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL, tag="behind")
-        elif rear_gap >= 0.0:
-            target = max(0.0, high.speed + FOLLOW_GAIN * (rear_gap - need))
-            room = rear_gap - 2 * LC_SAFETY_MARGIN  # 止まり切ったときに残す車間（挿入判定の 0.5 m ＋ 余裕 0.5 m）
-            if low.speed > high.speed:
-                decel = (low.speed - high.speed) ** 2 / (2 * room) if room > 0 else abs(MAX_DECEL)
-                decel = min(max(decel, FOLLOW_MIN_DECEL), abs(MAX_DECEL))
-            else:
-                decel = FOLLOW_MIN_DECEL
-            low.propose("order", min(target, high.speed), decel)
-        elif high.speed >= YIELD_MIN_SPEED:
-            if MOTION_MODEL > 0:  # 横に重なっていても同じ式（車間が負の分だけ高い車より遅い目標になる）
-                low.propose("order", Safety.make_room_speed(rear_gap, high.speed), COMFORT_DECEL, tag="overlap_moving")
-            else:
-                low.propose("order", max(high.speed - YIELD_DELTA, 0.0), YIELD_DECEL)
-        elif low_pos > high_pos:
-            RuleTrace.hit("gate:order:high_stopped_low_ahead")
-            if MOTION_MODEL == 0:  # MOTION_MODEL では何も出さない（ふだんの追従で前へ出る）
-                low.propose("order", low.speed + ALIGN_DELTA, ALIGN_DECEL)
-        elif not can_stop and Layer2._hold_pos(low_req) - high_pos >= clearance:
-            RuleTrace.hit("gate:order:pass_through")
-            return False  # 止まった高い車の入る場所の手前で止まれず、自分はその先で止まる: 通り過ぎる
-        else:
-            low.propose("order", 0.0, abs(MAX_DECEL), tag="stop_here")
-        return True
-
     # --- 提供車の協調減速 ---
 
     @staticmethod
@@ -740,8 +568,17 @@ class Layer2:
         requester.propose("hold", v_hold, abs(MAX_DECEL))
 
     @staticmethod
+    def _tied_behind(nid: str, requester: V2CAV) -> bool:
+        """目標車線の先行として返った車 ``nid`` が、要求車と縦位置がちょうど同じで、前後の決め方（``Safety.is_behind``。
+        車両 ID の大きい方が後ろ）では後ろの車か。SUMO は縦位置が同じ隣の車をどちらからも先行として返す。"""
+        if requester.lane_pos is None or traci.vehicle.getRoadID(nid) != requester.road:
+            return False
+        pos = float(traci.vehicle.getLanePosition(nid))
+        return pos == requester.lane_pos and Safety.is_behind(pos, nid, requester.lane_pos, requester.id)
+
+    @staticmethod
     def _requester_align_to_slot(
-        requester: V2CAV, req: LCRequest, check: InsertionCheck, yielding: frozenset[str] = frozenset()
+        requester: V2CAV, req: LCRequest, check: InsertionCheck, by_id: dict[str, V2CAV]
     ) -> None:
         """要求車自身を目標レーンのスロットに縦方向で整列させる（合流のための自己速度調整）。
 
@@ -754,8 +591,12 @@ class Layer2:
                 後続より速くなれば相対制動の必要量も縮む）。
 
         減速度は ALIGN_DECEL 以下（快適減速）。候補として出すので own leader が近ければ追従の最大減速が勝つ。
-        ``yielding`` は、この要求車のために下がる優先度の低い対向の要求車（OPPOSITE_ORDER）。前を塞いでいても
-        相手が下がるので、それに合わせて自分は下がらない（両方が下がり合うと 2 台そろって減速し続ける）。
+        MOTION_MODEL（既定）では、前方が足りないときだけ、足りない先行を自車線の前の車とみなして、ふだんの車間
+        （``Safety.make_room_speed``）まで COMFORT_DECEL で下がる。後方だけ足りないときは何もしない。
+
+        先行のうち、縦位置がちょうど同じで後ろとする車（``_tied_behind``）と障害物（``is_obstacle``）は外す。
+        止まった障害物の後ろへ下がると、自分も障害物の横で止まり、自分の車線の後ろを塞ぐ。障害物を越えてから入る
+        （挿入判定は障害物も見るので、重なる・近すぎる位置には入らない）。
         """
         if requester.speed <= 0:
             return
@@ -763,19 +604,19 @@ class Layer2:
         fronts = [
             (nid, dist, get_veh_speed(nid))
             for nid, dist in Layer2._front_neighbors(requester.id, going_right, requester.speed)
+            if not Layer2._tied_behind(nid, requester)
+            and not (nid in by_id and by_id[nid].is_obstacle)  # 障害物の後ろへは下がらない（越えてから入る）
         ]
         if MOTION_MODEL > 0:
             # 前が足りないときだけ、足りない目標車線の前の車を前の車とみなして、入れる車間より広い車間へ下がる。
             # 後ろだけ足りないときは何もしない（協調車両が下がる）
             if not check.front_ok:
-                for nid, dist, v in fronts:
-                    if nid not in yielding and dist < Safety.net_required(requester.speed, v):
+                for _, dist, v in fronts:
+                    if dist < Safety.net_required(requester.speed, v):
                         requester.propose("align", Safety.make_room_speed(dist, v), COMFORT_DECEL, tag="front")
             return
         if not check.front_ok:
-            blocking = [
-                v for nid, dist, v in fronts if nid not in yielding and dist < Safety.net_required(requester.speed, v)
-            ]
+            blocking = [v for _, dist, v in fronts if dist < Safety.net_required(requester.speed, v)]
             if blocking:
                 requester.propose("align", max(min(blocking) - ALIGN_DELTA, 0.0), ALIGN_DECEL)
             return

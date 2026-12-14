@@ -278,7 +278,6 @@ class V2CAV(BaseModel):
         "hold_time",
         "hold_pos",
         "hold_steps",
-        "order_steps",
         "min_speed",
         "stopped_time",
     ]
@@ -289,8 +288,8 @@ class V2CAV(BaseModel):
         失敗個票（mandatory_failure_rows）と異なり完了した要求も1行ずつ出す。集計側が
         margin = deadline_pos − completion_pos [m]、所要時間 = completion_time − activation_time [s]
         を計算できるよう生値のまま出力する。未完了要求は completion_* が空欄になる。
-        締切の手前で待った記録（hold_* / order_steps / min_speed / stopped_time）は ``record_wait_rule`` と
-        ``update_request_speed`` が数えた値。非協調（Layer2 が動かない）では hold_steps・order_steps は 0。
+        締切の手前で待った記録（hold_* / min_speed / stopped_time）は ``record_wait_rule`` と
+        ``update_request_speed`` が数えた値。非協調（Layer2 が動かない）では hold_steps は 0。
         障害物になった車は出さない。
         """
         if not self.counts_in_deadline_stats():
@@ -323,7 +322,6 @@ class V2CAV(BaseModel):
                     "hold_time": op.hold_time,
                     "hold_pos": op.hold_pos,
                     "hold_steps": op.hold_steps,
-                    "order_steps": op.order_steps,
                     "min_speed": op.min_speed,
                     "stopped_time": round(op.stopped_time, 6),  # 0.1 s の足し算の丸め誤差を落とす
                 }
@@ -341,17 +339,14 @@ class V2CAV(BaseModel):
                 op.stopped_time += TIME_STEP
 
     def record_wait_rule(self, rule: str) -> None:
-        """この step に採用した速度の規則が保持・対向の順番なら、要求を出している操作に数える（要求個票の hold_* / order_steps）。
+        """この step に採用した速度の規則が保持なら、要求を出している操作に数える（要求個票の hold_*）。
 
         要求を出している操作は ``active_operation``（Snapshot が要求を作るときと同じ選び方）。
         """
-        if rule not in ("hold", "order"):
+        if rule != "hold":
             return
         op = self.active_operation()
         if op is None:
-            return
-        if rule == "order":
-            op.order_steps += 1
             return
         if op.hold_time is None:
             op.hold_time, op.hold_pos = self.sim_time, self.lane_pos

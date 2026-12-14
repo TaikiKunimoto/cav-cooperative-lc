@@ -167,8 +167,8 @@ class MarginReport:
     def write_hold_stats(ds: MarginDataset) -> pd.DataFrame | None:
         """締切の手前で待った要求の件数を、シナリオ×Q（f・シードは通算）と全 Q 通算で hold_stats.csv に出す。
 
-        held＝保持の上限が 1 step 以上採用された要求、ordered＝対向の順番の上限が 1 step 以上採用された要求、
-        waited＝そのどちらか、stopped＝最低速度が STOP_SPEED 未満の要求、held_stopped＝held かつ stopped。
+        held＝保持の上限が 1 step 以上採用された要求、stopped＝最低速度が STOP_SPEED 未満の要求、
+        held_stopped＝held かつ stopped。
         hold_s_median は held の要求の、保持の上限が採用された時間 [s] の中央値。
         個票に hold_steps 列が無い（記録を足す前の run）ときは出さずに None を返す。
         """
@@ -177,24 +177,20 @@ class MarginReport:
             return None
         d = ds.df.assign(
             held=ds.df["hold_steps"] > 0,
-            ordered=ds.df["order_steps"] > 0,
             stopped=ds.df["min_speed"] < STOP_SPEED,
             hold_s=ds.df["hold_steps"] * STEP_S,
         )
-        d["waited"] = d["held"] | d["ordered"]
         d["held_stopped"] = d["held"] & d["stopped"]
 
         def agg(g: "pd.core.groupby.DataFrameGroupBy") -> pd.DataFrame:
             out = g.agg(
                 n=("veh_id", "size"),
                 held=("held", "sum"),
-                ordered=("ordered", "sum"),
-                waited=("waited", "sum"),
                 stopped=("stopped", "sum"),
                 held_stopped=("held_stopped", "sum"),
             )
             out["hold_s_median"] = g.apply(lambda x: x.loc[x["held"], "hold_s"].median(), include_groups=False)
-            for col in ("held", "ordered", "waited", "stopped", "held_stopped"):
+            for col in ("held", "stopped", "held_stopped"):
                 out[f"{col}_pct"] = 100 * out[col] / out["n"]
             return out
 
@@ -287,7 +283,7 @@ def main() -> None:
     print(f"[margin] 要求 {n_all} 件（完了 {n_done} / 未完了 {n_all - n_done}）")
     print(summary.to_string(index=False))
     if hold is not None:
-        cols = ["scenario", "q", "n", "held_pct", "ordered_pct", "waited_pct", "held_stopped_pct", "hold_s_median"]
+        cols = ["scenario", "q", "n", "held_pct", "held_stopped_pct", "hold_s_median"]
         print(hold.loc[hold["q"] == "all", cols].to_string(index=False))
     print(f"[margin] 出力: {MARGIN_DIR}/ と {FIG_DIR}/fig_margin_cdf.(png|pdf)")
 
