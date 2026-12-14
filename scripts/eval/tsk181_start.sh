@@ -18,8 +18,10 @@
 #   4. job_queue.py を setsid nohup で始める（状態は $OUT_ROOT/queue/。ssh を切っても止まらない）
 #
 # 並べ方（先に渡したリストほど先に始まる。上限に達した種類は飛ばして，次のリストから始める）:
-#   ns3_realjct（3）→ ns3_cam（30。合流 Q4000 が先頭）→ ideal_all（2,570）→ ns3_main（770）
-#   → stat_tc（5,510）→ stat_model（2,320）→ stat_iso（6,235）→ stat_ttl（1,595）
+#   ns3_realjct（3）→ ns3_cam（30。合流 Q4000 が先頭）→ ideal_all（2,570）→ ideal_margin（3,468。TSK-191 の seed 1〜3）
+#   → ns3_main（770）→ stat_tc（5,510）→ stat_model（2,320）→ stat_iso（6,235）→ stat_ttl（1,595）
+#   TSK-191 の seed 4〜5（ideal_margin-s45，2,312）は入れない。足すときは，同じ状態のフォルダで job_queue.py run を
+#   --list ideal_margin-s45=$OUT_ROOT/lists/ideal_margin-s45.txt を最後に足して回し直す（済んだ run は飛ばし，回している run は引き取る）。
 #   長い run を先に始め，1 本が数分の統計モデルの run を最後に回して，終わりの空いたコアを埋める。
 #   どのリストも seed 1 から順なので，途中で止めても seed の小さい方からそろう。
 #
@@ -62,10 +64,10 @@ sha=$(git -C "$EVAL_TREE" rev-parse HEAD)
 
 lists="$OUT_ROOT/lists"
 (cd "$EVAL_TREE" && "$py" scripts/eval/tsk181_jobs.py lists --out "$lists")
-order=(ns3_realjct ns3_cam ideal_all ns3_main stat_tc stat_model stat_iso stat_ttl)
+order=(ns3_realjct ns3_cam ideal_all ideal_margin ns3_main stat_tc stat_model stat_iso stat_ttl)
 state="$OUT_ROOT/queue"
 if [ "$sample" -gt 0 ]; then
-  order=(ideal_all ns3_main stat_tc stat_model stat_iso stat_ttl)
+  order=(ideal_all ideal_margin ns3_main stat_tc stat_model stat_iso stat_ttl)
   caps=()
   state="$OUT_ROOT/queue-sample"
   mkdir -p "$lists/sample"

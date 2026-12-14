@@ -8,6 +8,11 @@
     env5-noyield  協調減速なし。同じ 385 本（run_tsk128_noyield.py と同じ）
     obstacle7     封鎖を重ねた 7 条件 × 2 方式の 1,260 本（run_tsk165_obstacle.py と同じ）
     realjct       実在の JCT 3 か所 × Q3000〜5500 × f0.2・0.4・0.6 × seed 1〜5 × 2 方式の 540 本
+    margin        分流と封鎖の要求の開始位置（ACTIVATION_MARGIN。既定 500 m）を 200・300・400・600 m に変えた run（TSK-191）。
+                  --set ACTIVATION_MARGIN=値 で回す（合流・織り込みの開始位置は変わらない）。方式は v2-am<値>・v2-noyield-pos-am<値>。
+                  値ごとに C1〜C7（obstacle7 と同じ格子）と封鎖付き straight（env5 と同じ格子），500 m より小さい値は分流 E1 も
+                  （分流は 500 m より前に要求を出さない作りなので，600 m では変わらない）。seed 1〜3 の 3,468 本を ideal_margin.txt に，
+                  seed 4〜5 の 2,312 本を ideal_margin-s45.txt に書く（12/15 本人: まず seed 1〜3，時間が取れたら 4〜5）
 
 通信の評価のリスト（1 行が run_ns3_job.sh・run_stat_job.sh の 1 run。12/14 に決めた条件。TSK-144 の make_job_lists.py を移した）::
 
@@ -27,7 +32,7 @@
 
 使い方（リポジトリ直下から）::
 
-    # 実行リスト（ideal_<スイート>.txt，全部を seed 1 から順に並べた ideal_all.txt，ns3_*.txt，stat_*.txt）
+    # 実行リスト（ideal_<スイート>.txt，全部を seed 1 から順に並べた ideal_all.txt，ideal_margin*.txt，ns3_*.txt，stat_*.txt）
     uv run python scripts/eval/tsk181_jobs.py lists --out <リストの置き場所>
     # 1 本を回す（待ち行列のリストの 1 行。済んだ run は飛ばす）
     uv run python scripts/eval/tsk181_jobs.py run --suite env5 --name v2__merge__Q3000__f0.4__s1 --out <出力>/env5
@@ -68,7 +73,12 @@ REALJCT_Q = [3000, 3500, 4000, 4500, 5000, 5500]  # センサスのピーク（�
 SEEDS = [1, 2, 3, 4, 5]
 # 同じ seed の中で先に回すスイート（1 本が長いものから）
 SUITE_ORDER = ["realjct", "obstacle7", "env5-noyield", "env5"]
-EXPECTED = {"env5": 385, "env5-noyield": 385, "obstacle7": 1260, "realjct": 540}
+EXPECTED = {"env5": 385, "env5-noyield": 385, "obstacle7": 1260, "realjct": 540, "margin": 5780}
+# 要求の開始位置を変えた評価（TSK-191。12/15 本人）。既定の 500 m は本番の run を使う
+MARGINS = [200, 300, 400, 600]
+DEFAULT_MARGIN = 500  # TraCI/v2/constants.py の ACTIVATION_MARGIN
+MARGIN_FIRST_SEEDS = [1, 2, 3]  # 先に回す seed。残り（4・5）は時間が取れたら
+MARGIN_EXPECTED = {"ideal_margin": 3468, "ideal_margin-s45": 2312}
 COMM_EXPECTED = {
     "ns3_proposed": 385,
     "ns3_noyield": 385,
@@ -115,11 +125,37 @@ class Suites:
             for s in SEEDS
         ]
 
+    @staticmethod
+    def margin() -> list[noyield.SetJob]:
+        jobs: list[noyield.SetJob] = []
+        base = [j for j in rs.build_jobs("proposed", quick=False) if j.env in ("diverge", "straight")]
+        for m in MARGINS:
+            for method, set_spec in obstacle.METHODS.items():
+                spec = f"{set_spec},ACTIVATION_MARGIN={m}" if set_spec else f"ACTIVATION_MARGIN={m}"
+                tag = f"{method}-am{m}"
+                cells = [j for j in Suites.obstacle7() if j.method == method]
+                cells += [j for j in base if j.env == "straight" or m < DEFAULT_MARGIN]
+                jobs += [
+                    noyield.SetJob(
+                        method=tag,
+                        scenario=j.scenario,
+                        env=j.env,
+                        q=j.q,
+                        f=j.f,
+                        seed=j.seed,
+                        obstacle=j.obstacle,
+                        set_spec=spec,
+                    )
+                    for j in cells
+                ]
+        return jobs
+
     BUILDERS: ClassVar[dict[str, Callable[[], list[noyield.SetJob]]]] = {
         "env5": env5,
         "env5-noyield": env5_noyield,
         "obstacle7": obstacle7,
         "realjct": realjct,
+        "margin": margin,
     }
 
     @classmethod
@@ -336,6 +372,28 @@ def write_lists(out: Path, allow_partial: bool) -> None:
     print(
         f"全部: {len(rows)} 本 → {out / 'ideal_all.txt'}（seed 1 から順。同じ seed の中は {SUITE_ORDER} の順，Q の大きい方から）"
     )
+    margin = Suites.build("margin")
+    if len(margin) != EXPECTED["margin"] and not allow_partial:
+        raise SystemExit(f"margin の本数が想定と違います（期待: {EXPECTED['margin']}，受け取り: {len(margin)}）")
+    for name, keep in (
+        ("ideal_margin", lambda seed: seed in MARGIN_FIRST_SEEDS),
+        ("ideal_margin-s45", lambda seed: seed not in MARGIN_FIRST_SEEDS),
+    ):
+        picked = sorted(
+            (
+                (j.seed, MARGINS.index(int(j.method.rsplit("-am", 1)[1])), -j.q, -j.f, j.name),
+                'cd "$EVAL_TREE" && .venv/bin/python scripts/eval/tsk181_jobs.py run '
+                f'--suite margin --name {shlex.quote(j.name)} --out "$OUT_ROOT/ideal/margin"',
+            )
+            for j in margin
+            if keep(j.seed)
+        )
+        if len(picked) != MARGIN_EXPECTED[name] and not allow_partial:
+            raise SystemExit(
+                f"{name} の本数が想定と違います（期待: {MARGIN_EXPECTED[name]}，受け取り: {len(picked)}）"
+            )
+        (out / f"{name}.txt").write_text("".join(line + "\n" for _, line in picked))
+        print(f"{name}: {len(picked)} 本 → {out / f'{name}.txt'}")
     for name, lines in CommLists.build().items():
         if len(lines) != COMM_EXPECTED[name] and not allow_partial:
             raise SystemExit(

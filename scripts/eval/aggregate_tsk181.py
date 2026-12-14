@@ -35,11 +35,13 @@ run ごとの列（runs.csv）::
     by_q.csv          label・base・method・場面・Q ごと（f・seed 通算。率は要求数を足してから割る）
     by_scenario.csv   label・base・method・場面ごと（全グリッド通算）と by_scenario.md
     comm.csv          通信の指標の平均（通信を入れた run）
+    margin.csv        要求の開始位置（ACTIVATION_MARGIN）ごとの達成率と平均旅行時間（TSK-191。500 m は本番の run を同じ seed で）
     local_loss.csv・local_loss_by_q.csv・local_loss.md
                       局所的なロスの指標（リンクごと。下の LocalLoss）。場面ごと・Q ごと・方式ごと（場面と Q を通算）
     ns3_prr_by_dist.csv   ns-3 の種類・距離 50 m ごとの届いた割合
     checks.md         run の数，版，検査の数が 0 でない run，ログが見つからない run
     figures/*.png     達成率と平均旅行時間の Q ごとの図，Tc の図，遅延・ロスの図，ns-3 の距離ごとの届いた割合，
+                      要求の開始位置ごとの達成率と平均旅行時間の図，
                       ns-3 の局所的なロスの Q ごとの図（続けて落ちた割合・情報が無かった割合）
 
 使い方（リポジトリ直下から）::
@@ -48,7 +50,7 @@ run ごとの列（runs.csv）::
         --runs env5=<OUT_ROOT>/ideal/env5 --runs env5-noyield=<OUT_ROOT>/ideal/env5-noyield \\
         --runs obstacle7=<OUT_ROOT>/ideal/obstacle7 --runs realjct=<OUT_ROOT>/ideal/realjct \\
         --runs stat=<OUT_ROOT>/stat --runs ns3=<OUT_ROOT>/ns3 --runs cam=<OUT_ROOT>/cam \\
-        --runs ns3-realjct=<OUT_ROOT>/realjct
+        --runs ns3-realjct=<OUT_ROOT>/realjct --runs margin=<OUT_ROOT>/ideal/margin
     # 12/11 の実在の JCT のように方式の名前が違うとき: --alias prop=v2 --alias noyield=v2-noyield-pos
 """
 
@@ -524,6 +526,40 @@ class Tables:
         return "\n".join(lines) + "\n"
 
 
+class Margin:
+    """要求の開始位置（ACTIVATION_MARGIN）を変えた run（方式 v2-am<値>・v2-noyield-pos-am<値>）を，既定の 500 m の run と
+    並べる。500 m の点は，同じ場面・同じ方式の本番の run のうち，開始位置を変えた run と同じ seed のものだけを使う。"""
+
+    METHOD_RE = re.compile(r"^(?P<base>v2|v2-noyield-pos)-am(?P<am>\d+)$")
+    DEFAULT = 500
+
+    @classmethod
+    def table(cls, runs: pd.DataFrame) -> pd.DataFrame | None:
+        parsed = runs["method"].str.extract(cls.METHOD_RE)
+        varied = runs[parsed["am"].notna()].assign(margin=parsed["am"].dropna().astype(int))
+        if varied.empty:
+            return None
+        seeds = set(varied["seed"])
+        default = runs[
+            runs["method"].isin(BASE_LABELS)
+            & runs["scenario"].isin(set(varied["scenario"]))
+            & runs["seed"].isin(seeds)
+        ].assign(margin=cls.DEFAULT)
+        both = pd.concat([varied, default], ignore_index=True)
+        g = both.groupby(["scenario", "base", "margin"], sort=True)
+        out = g[["mlc_completed", "mlc_total", "avoid_completed", "avoid_total"]].sum(min_count=1)
+        out.insert(0, "runs", g.size())
+        out["combined_rate"] = (
+            (out["mlc_completed"] + out["avoid_completed"].fillna(0))
+            / (out["mlc_total"] + out["avoid_total"].fillna(0))
+        ).round(4)
+        out["avg_travel_time_mean"] = g["avg_travel_time"].mean().round(3)
+        out["collisions"] = g["collisions"].sum(min_count=1)
+        out = out.reset_index()
+        out.insert(1, "sym", out["scenario"].map(lambda s: ENV_SYMBOLS.get(s) or COND_SYMBOLS.get(s) or s))
+        return out
+
+
 class LocalLoss:
     """局所的なロスの指標（10/21 の先生のコメント）。通信路（上り・下り・車車間）ごとに，平均の届く割合では見えない
     「まとまって落ちる」「届かないリンクがある」「使おうとした情報が無い」を表にする。
@@ -983,6 +1019,38 @@ class Plots:
         return made
 
     @classmethod
+    def margin(cls, fig: Figures, tab: pd.DataFrame | None) -> list[Path]:
+        """要求の開始位置ごとの達成率と平均旅行時間（場面ごとのパネル，方式ごとの線。Q・f・seed 通算）。"""
+        if tab is None:
+            return []
+        d = tab.copy()
+        d["panel"] = d.apply(cls.panel_name, axis=1)
+        order = sorted(set(d["panel"]))
+        made: list[Path] = []
+        for y, ylabel, fname, rate in (
+            ("combined_rate", "Completion rate (mandatory + avoidance)", "margin_rate.png", True),
+            ("avg_travel_time_mean", "Average travel time [s]", "margin_travel_time.png", False),
+        ):
+            p = fig.lines(
+                d,
+                "panel",
+                order,
+                "margin",
+                y,
+                "base",
+                BASE_LABELS,
+                "Activation margin [m]",
+                ylabel,
+                fname,
+                f"{ylabel.split(' [')[0]} vs activation margin (Q, f and seeds pooled)",
+                short_labels=BASE_SHORT,
+                rate=rate,
+            )
+            if p:
+                made.append(p)
+        return made
+
+    @classmethod
     def local_loss(cls, fig: Figures, tab_q: pd.DataFrame | None, runs: pd.DataFrame) -> list[Path]:
         """ns-3 の方式ごとに，続けて落ちた割合と情報が無かった割合を Q に対して描く（場面ごとのパネル，リンクごとの線）。"""
         if tab_q is None:
@@ -1076,6 +1144,9 @@ def main() -> None:
     comm = Tables.comm(runs, ["label", "method", "scenario"])
     if comm is not None:
         comm.to_csv(out / "comm.csv", index=False)
+    margin = Margin.table(runs)
+    if margin is not None:
+        margin.to_csv(out / "margin.csv", index=False)
     local = LocalLoss.table(runs, ["label", "method", "scenario"])
     local_q = LocalLoss.table(runs, ["label", "method", "scenario", "q"])
     if local is not None and local_q is not None:
@@ -1092,7 +1163,7 @@ def main() -> None:
     if not args.no_figures:
         fig = Figures(out / "figures")
         made += Plots.ideal(fig, by_q) + Plots.tc(fig, runs) + Plots.stat(fig, runs) + Plots.ns3_prr(fig, prr)
-        made += Plots.local_loss(fig, local_q, runs)
+        made += Plots.local_loss(fig, local_q, runs) + Plots.margin(fig, margin)
     print(f"[aggregate_tsk181] run {len(runs)} 本 → {out}（図 {len(made)} 枚）")
     for p in problems:
         print(f"  確認: {p}")
