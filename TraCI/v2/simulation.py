@@ -39,6 +39,7 @@ from v2.layer1.priority import EDF, FCFS, Key, KeyedRequest
 from v2.layer1.rsu import RSU, Assignment
 from v2.layer2.discretionary import Discretionary, DiscretionaryCounts
 from v2.layer2.pair_executor import Layer2
+from v2.layer2.safety import Safety
 from v2.lc_request import LCOperation, LCRequest
 from v2.obstacle import LaneContinuation, Obstacle
 from v2.obstacle_metrics import ObstacleMetrics
@@ -111,6 +112,7 @@ class V2Simulation(BaseModel):
         """1 run を最後まで回す。``link`` を渡すと，通信の受信を ns-3 との閉ループ連携で決める（v2/cosim.py）。"""
         zone = Zone.build(self.env)  # 区間の長さを環境の定義と照合する
         self.zone = zone
+        Safety.set_max_speed(zone.max_speed)  # 最高速度は道路の制限速度から（締切の手前の範囲などの式が使う）
         self._set_environment(zone)
         if self.obstacle is not None and not zone.is_single_edge:
             raise ValueError(
@@ -481,7 +483,7 @@ class V2Simulation(BaseModel):
         edges = "" if zone.is_single_edge else f" (edges {' + '.join(s.edge for s in zone.spans)})"
         print(
             f"[env] mainlane {self.env.mainlane_edge}{edges}: measured length {zone.length:.2f} m, "
-            f"activation margin {self.margin():.1f} m"
+            f"activation margin {self.margin():.1f} m, max speed {zone.max_speed:.2f} m/s"
             + (f", approach {zone.approach.edge} (range starts at {zone.range_start:.1f} m)" if zone.approach else "")
         )
         for group, rate in self.env.group_rates(self.total_inflow, self.mlc_ratio):
