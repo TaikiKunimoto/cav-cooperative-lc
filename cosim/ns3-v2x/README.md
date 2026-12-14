@@ -53,6 +53,7 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 | `rsuAltitude` | 5 m | 車と同じ（1.5 m） |
 | `bearerMode` | `perKindDest` | `shared` |
 | `uplinkPhase`・`v2vPhase` | true | false |
+| `allocateWholeTb` | true（TB の余りまで送るときのバッファで埋める） | 無い（5G-LENA のまま） |
 
 `slSubchannelSize`（10），`txPower`（23 dBm），`poolSize`（200），`slRxResyncGapMs`（1000 ms）は例題・前の版と同じ。
 乱数の系列は `RngRun` で変える（評価では seed と同じ値）。
@@ -68,6 +69,7 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 | `uplinkPhase`・`v2vPhase` | true | 各車が上り（車車間）のメッセージを自分の時計で送る。車ごとに φ ~ U[0, `phasePeriodMs`) を 1 つ引き，step の頭から φ 遅らせてソケットに渡す。遅延は渡した時刻から測り，次の step の境目より後に届いた受信は次の step で知らせる。路側機の下りはずらさない |
 | `phasePeriodMs` | 0 | φ を引く範囲 [ms]。0 は step の長さ |
 | `phaseStream` | 1000000 | φ を引く乱数の stream（NR の機器に割り当てる stream より大きくする） |
+| `allocateWholeTb` | true | 予約した送信のたびに，TB の大きさまで，そのときのバッファの中身を載せられる（3GPP の MAC は送るときに TB を埋める）。false は 5G-LENA のまま: SPS の送信は資源を選んだときの LC ごとの大きさしか載せず，あとから増えた分は次の予約の回を待つ（`nr-sl-ue-mac-scheduler-fixed-mcs.patch` の属性 `AllocateWholeTb`） |
 
 `shared` は LC が 1 つなので，全種類の予約の仕方と予約周期が同じでないと止まる。予約周期は資源プールの一覧
 （0, 10, 20, 50, 100, 150, 200, 250, 300, 350, 400, 500, 550, 600, 750, 1000 ms。VaN3Twin 版の既定の一覧）にある値に限る。
@@ -91,3 +93,6 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 - `lte-rlc-um.patch`: サイドリンクの RLC の受信が，しばらく何も受け取らなかった送り手に同期し直す（`cosim/ns3/` と同じ内容）
 - `nr-net-device.patch`: IP として読めない受信を，止めずに捨てて数える（同上）
 - `lte-rrc-sap.patch`: 予約周期 250 ms の列挙値を数値に直す分岐が無く，一覧に 250 ms を入れると止まるのを直す
+- `nr-sl-ue-mac-scheduler-fixed-mcs.patch`: スケジューラ `NrSlUeMacSchedulerFixedMcs` に属性 `AllocateWholeTb`（既定 false）を足す。
+  true のとき，資源を選んだときの TB の大きさのうちバッファで埋まらなかった分（SCI-2A の 5 B を除く）を，最初に割り当てた LC に足す。
+  5G-LENA の SPS は，選んだときの LC ごとの大きさを予約のあいだずっと使うので，バッファが増えても余った TB に載らず，次の回（予約周期のあと）を待つ

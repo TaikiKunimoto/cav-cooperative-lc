@@ -799,6 +799,10 @@ main (int argc, char *argv[])
   bool enableChannelRandomness = true; // shadowing and channel updates (example: false)
   uint16_t channelUpdatePeriod = 500;
   uint8_t mcs = 14;
+  // the grant's TB carries what the buffers hold at each transmission, up to the whole TB (as a 3GPP MAC fills the
+  // grant); false: every SPS transmission keeps the per-LC sizes of the selection (5G-LENA as released), so a grown
+  // buffer waits for the next reservation
+  bool allocateWholeTb = true;
   bool fading = true; // 3GPP fast fading (spectrum propagation loss); false keeps path loss only (faster)
   // a sidelink receiver that heard nothing from a sender for this long resynchronises to it (a reused pool node was
   // parked and heard nothing; without this its RLC window from the previous vehicle can discard the sender's PDUs)
@@ -860,6 +864,10 @@ main (int argc, char *argv[])
   cmd.AddValue ("enableChannelRandomness", "Enable shadowing and channel updates", enableChannelRandomness);
   cmd.AddValue ("channelUpdatePeriod", "Channel update period [ms]", channelUpdatePeriod);
   cmd.AddValue ("mcs", "Sidelink MCS", mcs);
+  cmd.AddValue ("allocateWholeTb",
+                "A grant may carry up to its whole TB at every transmission (false: the per-LC sizes of the "
+                "resource selection, as in 5G-LENA)",
+                allocateWholeTb);
   cmd.AddValue ("fading", "3GPP fast fading on top of the path loss (false: path loss only, faster)", fading);
   cmd.AddValue ("slRxResyncGapMs", "Sidelink RLC reception resynchronises to a sender after this gap [ms] (0: never, the behaviour before 10/19)", slRxResyncGapMs);
   cmd.Parse (argc, argv);
@@ -984,6 +992,7 @@ main (int argc, char *argv[])
   nrSlHelper->SetUeSlAmcAttribute ("AmcModel", EnumValue (NrAmc::ErrorModel));
   nrSlHelper->SetNrSlSchedulerTypeId (NrSlUeMacSchedulerFixedMcs::GetTypeId ());
   nrSlHelper->SetUeSlSchedulerAttribute ("Mcs", UintegerValue (mcs));
+  nrSlHelper->SetUeSlSchedulerAttribute ("AllocateWholeTb", BooleanValue (allocateWholeTb)); // nr-sl-ue-mac-scheduler-fixed-mcs.patch
   nrSlHelper->PrepareUeForSidelink (allSlUesNetDevices, bwpIdContainer);
 
   // sidelink pre-configuration

@@ -6,6 +6,8 @@
 #      lte-rlc-um.patch     サイドリンクの RLC の受信が，しばらく何も受け取らなかった送り手に同期し直す（使い回すノード用）
 #      nr-net-device.patch  IP として読めない受信を，止めずに捨てて数える
 #      lte-rrc-sap.patch    予約周期 250 ms の列挙値を数値に直す分岐が無いのを足す（予約周期の一覧に 250 ms を入れるため）
+#      nr-sl-ue-mac-scheduler-fixed-mcs.patch  予約した送信の TB の余りまで，送るときのバッファで埋められるようにする
+#                           （属性 AllocateWholeTb。既定は false＝5G-LENA のまま。v2-cosim.cc が true にする）
 #   3. v2-cosim.cc を scratch に写す
 # 使い方: bash cosim/ns3-v2x/setup.sh <CTTC の ns-3-dev> <VaN3Twin の ns-3-dev>
 # そのあと: cd <CTTC の ns-3-dev> && ./ns3 configure --build-profile=optimized --enable-examples --disable-tests \
@@ -33,7 +35,7 @@ cp "$HERE"/traci/vehicle-visualizer.h "$HERE"/traci/StationType.h "$HERE"/traci/
 cp "$HERE/traci/CMakeLists.txt" "$DST/CMakeLists.txt"
 echo "contrib/traci: $SRC から写した"
 
-for name in lte-rlc-um nr-net-device lte-rrc-sap; do
+for name in lte-rlc-um nr-net-device lte-rrc-sap nr-sl-ue-mac-scheduler-fixed-mcs; do
   PATCH="$HERE/$name.patch"
   if patch --dry-run --reverse --force -p1 -d "$NS3_DIR" < "$PATCH" > /dev/null 2>&1; then
     echo "$name.patch: 当て済み"
