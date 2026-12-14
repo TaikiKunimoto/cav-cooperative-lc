@@ -177,7 +177,7 @@ COMFORT_DECEL: float = 3.5
 RELAX_TIME: float = 20.0
 
 # --- 通信（v2/comm.py）。上り＝各車→路側機の状態報告，下り＝路側機→各車の割当表，車車間＝要求車→周りの協調メッセージ ---
-# 遅延は TIME_STEP の整数倍 [s]，ロス率は受信者ごとの平均のロス率 [0, 1)。TTL は届いてから使い続ける時間 [s]（超えたら古い情報として
+# 遅延は TIME_STEP の整数倍 [s]，ロス率は受信者ごとの平均のロス率 [0, 1)。TTL は生成（送信）から情報を使える時間 [s]（超えたら古い情報として
 # 捨てる。理想通信では使われない）。遅延 0・ロス 0（既定）は理想通信で，通信層が無いときと同じ結果になる。
 # 上の DELAY（Safety.g_req の空走項）とは別物。
 # *_LOSS_BURST は続けて落ちるロス（2 状態の Gilbert モデル）: 直前の step に落ちたとき次の step も落ちる確率 P(L|L)。
@@ -185,15 +185,15 @@ RELAX_TIME: float = 20.0
 UL_DELAY: float = 0.0  # [s] 上りの一方向遅延
 UL_LOSS: float = 0.0  # 上りのロス率
 UL_LOSS_BURST: float = 0.0  # 上りの P(L|L)（0 は独立）
-UL_TTL: float = 1.0  # [s] 路側機が届いた状態報告を使い続ける時間
+UL_TTL: float = 1.0  # [s] 路側機が状態報告を使える時間（生成から）
 DL_DELAY: float = 0.0  # [s] 下りの一方向遅延
 DL_LOSS: float = 0.0  # 下りのロス率
 DL_LOSS_BURST: float = 0.0  # 下りの P(L|L)（0 は独立）
-DL_TTL: float = 1.0  # [s] 車が届いた割当表を使い続ける時間
+DL_TTL: float = 1.0  # [s] 車が割当表を使える時間（生成から）
 V2V_DELAY: float = 0.0  # [s] 車車間の一方向遅延
 V2V_LOSS: float = 0.0  # 車車間のロス率
 V2V_LOSS_BURST: float = 0.0  # 車車間の P(L|L)（0 は独立）
-V2V_TTL: float = 0.5  # [s] 車が届いた協調メッセージを使い続ける時間
+V2V_TTL: float = 0.5  # [s] 車が協調メッセージを使える時間（生成から）
 # 状態報告を送る時刻。0（既定）: 全車が調停の step にそろって送る。1: 各車が自分の時計で送る（道路に入った step から
 # Tc ごと）。路側機は調停のときに，各車から届いている最新の報告を使う（最大 Tc − TIME_STEP 古い）。
 # Tc = TIME_STEP では，どちらも毎 step 全車が送るので同じ結果になる
