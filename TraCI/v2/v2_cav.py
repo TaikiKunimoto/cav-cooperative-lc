@@ -404,6 +404,11 @@ class V2CAV(BaseModel):
                 op.activated = True
                 op.activation_time = self.sim_time
                 op.activation_pos = self.lane_pos
+            elif op.attached_in_window_time is not None:
+                # 窓の中で付いた回避の操作で、付けたその step のうちに移り終えたもの（記録は付けたときの時刻と位置）
+                op.activated = True
+                op.activation_time = op.attached_in_window_time
+                op.activation_pos = op.attached_in_window_pos
         if self.mlc_notice_at_activation and not self.lc_unlocked and any(op.activated for op in self.operations):
             traci.vehicle.setLaneChangeMode(self.id, SUMO_DEFAULT_LC_MODE)
             self.lc_unlocked = True

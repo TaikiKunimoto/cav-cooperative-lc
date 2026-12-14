@@ -59,6 +59,11 @@ class LCOperation(BaseModel):
     activated: bool = False  # 活性化窓に初めて入ったら True（早め固定活性化、一度だけ）
     activation_time: float | None = None  # 活性化時刻（待ち時間の起点）
     activation_pos: float | None = None  # 活性化時の縦位置（失敗個票の「発生位置」）
+    # 回避の操作を付けた step に、車がもう活性化窓の中にいたときの時刻と縦位置（記録だけに使う）。活性化の記録
+    # （V2CAV.update_activation）は操作を付ける前に走るので、付けたその step のうちに移り終えた車は、次の step では
+    # 窓の外にいて活性化されない。そのときはこの時刻と位置で活性化を記録する（回避の要求の数え漏れを防ぐ）
+    attached_in_window_time: float | None = None
+    attached_in_window_pos: float | None = None
     # 締切位置までに目標レーンへ到達（回避は障害物位置を通過）したら True（締切達成率 F3、一度だけ）
     completed_in_time: bool = False
     completion_time: float | None = None  # 締切内完了の時刻（完了余裕 margin 評価用。未完了なら None）

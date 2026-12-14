@@ -17,7 +17,7 @@ import traci
 
 from utils.traci_wrapper import get_lane_length
 from v2.constants import OBSTACLE_DECEL
-from v2.lc_request import LCOperation
+from v2.lc_request import LCOperation, LCRequest
 from v2.zone import Zone
 
 if TYPE_CHECKING:
@@ -279,15 +279,21 @@ class Obstacle(BaseModel):
             avoid_lane = self._avoid_lane(veh, num_lanes, through_lanes)
             if avoid_lane is None:
                 continue  # 両隣とも範囲外（＝退避先なし）＝待機
-            veh.operations.append(
-                LCOperation(
-                    target_lane=avoid_lane,
-                    deadline_pos=deadline,
-                    request_from=avoid_from,
-                    is_avoidance=True,
-                    beyond_section=beyond,
-                )
+            avoid_op = LCOperation(
+                target_lane=avoid_lane,
+                deadline_pos=deadline,
+                request_from=avoid_from,
+                is_avoidance=True,
+                beyond_section=beyond,
             )
+            if LCRequest.in_activation_window(
+                edge, veh.road, avoid_lane, deadline, veh.lane, veh.lane_pos, avoid_from
+            ):
+                # この step の活性化の記録はもう済んでいる。付けたその step のうちに移り終えた車の活性化を、
+                # 次の step に付けたときの時刻と位置で記録できるよう残す（V2CAV.update_activation）
+                avoid_op.attached_in_window_time = veh.sim_time
+                avoid_op.attached_in_window_pos = veh.lane_pos
+            veh.operations.append(avoid_op)
             has_goal = any(not op.is_avoidance and not op.is_return for op in veh.operations)
             if not has_goal and avoid_lane not in through_lanes and not any(op.is_return for op in veh.operations):
                 back_lane = min(through_lanes, key=lambda lane: (abs(lane - avoid_lane), lane))
