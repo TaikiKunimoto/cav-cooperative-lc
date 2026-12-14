@@ -63,9 +63,6 @@ else:
     sys.exit("please declare environment variable 'SUMO_HOME'")
 import traci
 
-# 前の車を探す距離（MOTION_MODEL では式から決まる。Safety.leader_lookahead）
-_LOOKAHEAD: float = Safety.leader_lookahead() if MOTION_MODEL > 0 else LEADER_LOOKAHEAD
-
 
 class V2CAV(BaseModel):
     """1車両の状態（データ）とローカル制御（Layer2 の自車挙動）。Layer1 調停は ``rsu`` が外側で行う。
@@ -510,7 +507,9 @@ class V2CAV(BaseModel):
         else:
             self.road, self.lane, self.lane_pos = zone.name, located.lane, located.pos
             self.zone_lane_offset, self.zone_lanes_here = located.lane_offset, located.lanes_here
-        self.leader = get_veh_leader(self.id, _LOOKAHEAD)
+        # 前の車を探す距離（MOTION_MODEL では最高速度から式で決まる。Safety.leader_lookahead）
+        lookahead = Safety.leader_lookahead() if MOTION_MODEL > 0 else LEADER_LOOKAHEAD
+        self.leader = get_veh_leader(self.id, lookahead)
         self.leader_distance = self.leader[1] if self.leader is not None else None
         self.leader_speed = get_veh_speed(self.leader[0]) if self.leader is not None else None
         self.leader_accel = get_veh_acceleration(self.leader[0]) if self.leader is not None else None

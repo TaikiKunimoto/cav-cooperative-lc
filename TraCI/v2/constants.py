@@ -6,7 +6,7 @@ v2 は完全自己完結とし、ベースライン（v1/cav）に依存しな�
 """
 
 # --- 物理定数（提案/ベースラインで統一。vType(accel/decel/minGap/length) と同値にする）---
-MAX_SPEED: float = 27  # [m/s] 最高速度
+# 最高速度は定数に置かず、道路の制限速度から決める（区間と手前の本線の車線の最大。Zone.max_speed → Safety.max_speed）
 # 最大加速度。提案は traci 制御（speedMode 0）で vType の accel が直接指令に効かないため、本値が実効上限になる
 # （_safe_accel_duration → slowDown の継続時間で accel=MAX_ACCEL にクリップ）。2.6 は SUMO passenger 既定／
 # IDM 現実レンジ（Treiber&Kesting 0.8–2.5）に基づく文献値（旧 10.0 は物理限界超の非現実値）。評価で 2.0/2.6/3.0 を感度分析。

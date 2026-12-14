@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import traci
 from pydantic import BaseModel, ConfigDict
 
-from utils.traci_wrapper import get_edge_lane_number, get_lane_length
+from utils.traci_wrapper import get_edge_lane_number, get_lane_length, get_lane_max_speed
 from v2.constants import APPROACH_RANGE
 
 if TYPE_CHECKING:
@@ -69,6 +69,7 @@ class Zone(BaseModel):
     length: float  # 区間の長さ [m]（手前の本線は含まない）
     lane_count: int  # 区間の車線数（どこかの edge にある区間の車線番号の数）
     approach: _EdgeSpan | None = None  # 区間の手前の本線（始まりは負。``APPROACH_RANGE`` が 1 で、環境が持つとき）
+    max_speed: float  # 区間と手前の本線の車線の制限速度の最大 [m/s]（車の最高速度。``Safety.set_max_speed``）
     # つなぎ目の内部レーン ID -> (区間の車線番号, 内部レーンの始まりの区間の縦位置)
     internal: dict[str, tuple[int, float]]
 
@@ -121,12 +122,15 @@ class Zone(BaseModel):
         env.check_measured_length(total)
         lane_count = max(s.lane_offset + s.lanes for s in spans)
         approach = cls._build_approach(env, spans[0], zone_edges[0], internal)
+        speed_spans = spans if approach is None else [approach, *spans]
+        max_speed = max(get_lane_max_speed(f"{s.edge}_{i}") for s in speed_spans for i in range(s.lanes))
         return cls(
             name=env.mainlane_edge,
             spans=tuple(spans),
             length=total,
             lane_count=lane_count,
             approach=approach,
+            max_speed=max_speed,
             internal=internal,
         )
 

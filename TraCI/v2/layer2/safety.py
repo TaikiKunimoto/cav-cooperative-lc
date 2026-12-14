@@ -5,6 +5,7 @@ G_req = 空走(v×δ) + 制動距離 + minGap。人間の反応時間(0.75s)は�
 """
 
 import math
+from typing import ClassVar
 
 from status.status import CarAction
 from v2.constants import (
@@ -18,7 +19,6 @@ from v2.constants import (
     LC_SAFETY_MARGIN,
     MAX_ACCEL,
     MAX_DECEL,
-    MAX_SPEED,
     MIN_GAP,
     MOTION_MODEL,
     RELAX_TIME,
@@ -42,7 +42,25 @@ if MOTION_MODEL > 0:
 
 
 class Safety:
-    """安全層：安全ギャップ G_req（式C）と次の1段LCの目標車線（状態を持たない静的ロジック）。"""
+    """安全層：安全ギャップ G_req（式C）と次の1段LCの目標車線（静的ロジック）。持つ状態は、run の始めに道路から
+    決める最高速度（``set_max_speed``）だけ。"""
+
+    _max_speed: ClassVar[float | None] = None
+
+    @classmethod
+    def set_max_speed(cls, speed: float) -> None:
+        """車の最高速度 [m/s] を置く。run の始めに、区間と手前の本線の車線の制限速度の最大（``Zone.max_speed``）を渡す。
+        車は車線の制限速度まで出す（``V2CAV`` の速度指令）ので、これがどの車も超えない速さになる。"""
+        if not speed > 0:
+            raise ValueError(f"最高速度は 0 より大きくしてください（受け取り {speed}）")
+        cls._max_speed = speed
+
+    @classmethod
+    def max_speed(cls) -> float:
+        """車の最高速度 [m/s]（``set_max_speed`` で置いた値）。"""
+        if cls._max_speed is None:
+            raise ValueError("最高速度が置かれていません（run の始めに Safety.set_max_speed を呼んでください）")
+        return cls._max_speed
 
     @staticmethod
     def g_req(speed: float) -> float:
@@ -155,8 +173,8 @@ class Safety:
     @staticmethod
     def leader_lookahead() -> float:
         """MOTION_MODEL: 前の車を探す距離。最高速度で走る車の速度を、止まった前の車が変え始める距離（これより遠い車は
-        速度を変えない）: minGap ＋ ``hold_distance(MAX_SPEED)``。"""
-        return MIN_GAP + Safety.hold_distance(MAX_SPEED)
+        速度を変えない）: minGap ＋ ``hold_distance(max_speed())``。"""
+        return MIN_GAP + Safety.hold_distance(Safety.max_speed())
 
     @staticmethod
     def hold_region() -> float:
@@ -171,11 +189,11 @@ class Safety:
         減速で 1 台分の車間（車長 ＋ minGap ＋ 同じ速度で追う車間 ``follow_gap(v, v)``）を作り終えられるように、
         その間に進む距離を足す::
 
-            hold_region() + v·sqrt(2·(VEH_LENGTH + MIN_GAP + follow_gap(v, v)) / COMFORT_DECEL)   （v = MAX_SPEED）
+            hold_region() + v·sqrt(2·(VEH_LENGTH + MIN_GAP + follow_gap(v, v)) / COMFORT_DECEL)   （v = max_speed()）
 
         車間ができあがっている、いちばん遅い開始位置。これより遠くから協調車両を決めると、協調減速がまだ要らないうちから
         続き、近くから決めると、車線変更車両が止まるための減速を始めるまでに車間ができない。"""
-        v = MAX_SPEED
+        v = Safety.max_speed()
         slot = VEH_LENGTH + MIN_GAP + Safety.follow_gap(v, v)
         return Safety.hold_region() + v * math.sqrt(2 * slot / COMFORT_DECEL)
 
