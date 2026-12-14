@@ -292,9 +292,12 @@ class V2Simulation(BaseModel):
                 t_keyed = time.perf_counter_ns()
                 req_by_id = {r.veh_id: r for _, r in local_keyed}
                 req_keys = {r.veh_id: k for k, r in local_keyed}
+                if comm.own_clock:
+                    comm.report_states(snap)  # 上り: 各車が自分の時計で（道路に入った step から Tc ごと）報告する
                 if tc_accumulator + 1e-9 >= TC:
                     tc_accumulator = 0.0
-                    comm.report_states(snap)  # 上り: 各車 → 路側機（状態報告）。通信の模擬なので計算時間に含めない
+                    if not comm.own_clock:
+                        comm.report_states(snap)  # 上り: 各車 → 路側機（状態報告）。通信の模擬なので計算時間に含めない
                     t_view = time.perf_counter_ns()
                     rsu_snap = comm.rsu_view(snap)  # 路側機に届いている最新の報告（理想通信では snap そのもの）
                     # Phase A: 路側機の見ている要求を調停ポリシーの順に並べる（EDF＝dist 昇順／優先度なし＝発生順）。

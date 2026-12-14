@@ -54,7 +54,10 @@ def free_ports(count: int) -> list[int]:
 
 
 def rsu_position(env_name: str) -> tuple[float, float]:
-    """評価環境の調停区間の中央（中央の車線の，長さの半分の位置）。SUMO のネットワーク座標。"""
+    """評価環境の調停区間の中央（中央の車線の，長さの半分の位置）。SUMO のネットワーク座標。
+
+    区間が複数の edge の連なり（``zone_edges``）のときは，各 edge の中央の車線の形をつないだ折れ線の，長さの半分の位置。
+    """
     sys.path.insert(0, str(TRACI_DIR))
     import sumolib
 
@@ -68,9 +71,16 @@ def rsu_position(env_name: str) -> tuple[float, float]:
     if net_elem is None:
         raise SystemExit(f"{cfg} に net-file がありません")
     net = sumolib.net.readNet(str(cfg.parent / net_elem.get("value", "")))
-    lanes = net.getEdge(env.mainlane_edge).getLanes()
-    lane = lanes[len(lanes) // 2]
-    x, y = sumolib.geomhelper.positionAtShapeOffset(lane.getShape(), lane.getLength() / 2)
+    if not env.zone_edges:
+        lanes = net.getEdge(env.mainlane_edge).getLanes()
+        lane = lanes[len(lanes) // 2]
+        x, y = sumolib.geomhelper.positionAtShapeOffset(lane.getShape(), lane.getLength() / 2)
+        return float(x), float(y)
+    shape: list[tuple[float, float]] = []
+    for zone_edge in env.zone_edges:
+        lanes = net.getEdge(zone_edge.edge).getLanes()
+        shape.extend(lanes[len(lanes) // 2].getShape())  # つなぎ目は前の edge の終わりから次の始まりへの直線
+    x, y = sumolib.geomhelper.positionAtShapeOffset(shape, sumolib.geomhelper.polyLength(shape) / 2)
     return float(x), float(y)
 
 
@@ -143,6 +153,7 @@ def main() -> None:
     )
     ap.add_argument("--ns3-arg", action="append", default=[], help="ns-3 に渡す NAME=VALUE（例 txPower=10）。複数可")
     ap.add_argument("--fake", action="store_true", help="ns-3 の代わりに fake_ns3.py を使う")
+    ap.add_argument("--no-records", action="store_true", help="ns-3 に通信品質の記録（recordsPrefix）を書かせない")
     ap.add_argument("--timeout", type=float, default=24 * 3600, help="1 run の上限 [s]")
     args = ap.parse_args()
 
@@ -173,6 +184,8 @@ def main() -> None:
         binary = args.ns3_bin.resolve() if args.ns3_bin else ns3_binary(args.ns3_dir)
         peer_cmd = [str(binary), f"--sumoPort={sumo_port}", f"--bridgePort={bridge_port}"]
         peer_cmd += [f"--rsuX={rsu_x:.2f}", f"--rsuY={rsu_y:.2f}", f"--summaryFile={out / (name + '__ns3.txt')}"]
+        if not args.no_records:  # 通信品質の記録（距離ごとの届き方・遅延・資源の使用率）
+            peer_cmd += [f"--recordsPrefix={out / (name + '__ns3')}"]
         peer_cmd += [f"--{arg}" for arg in args.ns3_arg]
         lib_dir = args.ns3_dir / "build" / "lib"
         peer_env = {**os.environ, "LD_LIBRARY_PATH": f"{lib_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}"}

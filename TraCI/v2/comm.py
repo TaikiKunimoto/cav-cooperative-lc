@@ -47,6 +47,7 @@ from v2.constants import (
     DL_LOSS_BURST,
     DL_MSG_BYTES,
     DL_TTL,
+    REPORT_OWN_CLOCK,
     TC,
     TIME_STEP,
     UL_DELAY,
@@ -550,7 +551,13 @@ class CommLayer:
     PRUNE_EVERY_STEPS = 50
 
     def __init__(
-        self, seed: str, uplink: ChannelSpec, downlink: ChannelSpec, v2v: ChannelSpec, external: bool = False
+        self,
+        seed: str,
+        uplink: ChannelSpec,
+        downlink: ChannelSpec,
+        v2v: ChannelSpec,
+        external: bool = False,
+        own_clock: bool = False,
     ) -> None:
         def log() -> ReceptionLog | None:
             return ReceptionLog() if external else None
@@ -560,7 +567,15 @@ class CommLayer:
         self.v2v: LossyChannel[CoopMessage] = LossyChannel(Channel.V2V, v2v, seed, log())
         self.step = 0
         self._last_table: tuple[Assignment, ...] = ()  # 路側機が最後に送った割当表
-        self._reporting: tuple[int, tuple[str, ...]] = (-1, ())  # 最後に状態報告を送った step と車（下りの受け手）
+        self._reporting: tuple[int, tuple[str, ...]] = (
+            -1,
+            (),
+        )  # 最後に状態報告を送った step と走行中の車（下りの受け手）
+        # 各車の時計で状態報告を送るか（Tc = TIME_STEP では全車が毎 step 送るので，そろえて送るのと同じ扱いにする）
+        self.report_steps = max(1, round(TC / TIME_STEP))
+        self.own_clock = own_clock and self.report_steps > 1
+        self._entry_step: dict[str, int] = {}  # 各車の時計の起点（道路に入った step）
+        self._own_reports: dict[str, VehObs] = {}  # 各車の時計で理想の上りを送ったときの，各車の最新の報告
         # 通信シミュレータ連携: 渡した送信の ID → （通信路, 送信者, 送信 step）
         self._next_msg_id = 1
         self._in_flight: dict[int, tuple[LossyChannel[Any], str, int]] = {}
@@ -583,6 +598,7 @@ class CommLayer:
             uplink=ChannelSpec(UL_DELAY, UL_LOSS, UL_TTL, UL_LOSS_BURST),
             downlink=ChannelSpec(DL_DELAY, DL_LOSS, DL_TTL, DL_LOSS_BURST),
             v2v=ChannelSpec(V2V_DELAY, V2V_LOSS, V2V_TTL, V2V_LOSS_BURST),
+            own_clock=bool(REPORT_OWN_CLOCK),
         )
 
     @classmethod
@@ -594,6 +610,7 @@ class CommLayer:
             downlink=ChannelSpec(0.0, 0.0, DL_TTL),
             v2v=ChannelSpec(0.0, 0.0, V2V_TTL),
             external=True,
+            own_clock=bool(REPORT_OWN_CLOCK),
         )
 
     @property
@@ -655,30 +672,48 @@ class CommLayer:
     # --- 上り（各車 → 路側機）---
 
     def report_states(self, local: Snapshot) -> None:
-        """各車が自分の状態を路側機へ報告する（調停周期ごと）。理想通信では送らずに済ませる。
+        """各車が自分の状態を路側機へ報告する。理想の上りでは，そろえて送るときは送らずに済ませる。
 
-        報告した車を，同じ周期の割当表の受け手（下りのリンク）として覚えておく。
+        そろえて送るとき（既定）は調停の step にだけ呼び，全車が送る。各車の時計で送るとき（``own_clock``）は毎 step
+        呼び，道路に入った step から Tc ごとの step にいる車だけが送る。走行中の車を，同じ step の割当表の受け手
+        （下りのリンク）として覚えておく。
         """
         self._reporting = (self.step, tuple(local.obs))
+        due: Iterable[str] = local.obs
+        if self.own_clock:
+            for veh_id in local.obs:
+                self._entry_step.setdefault(veh_id, self.step)
+            if len(self._entry_step) > len(local.obs):  # 道路を出た車を忘れる
+                for veh_id in [v for v in self._entry_step if v not in local.obs]:
+                    del self._entry_step[veh_id]
+                    self._own_reports.pop(veh_id, None)
+            due = [v for v in local.obs if (self.step - self._entry_step[v]) % self.report_steps == 0]
         if self.uplink.is_ideal:
+            if self.own_clock:
+                for veh_id in due:
+                    self._own_reports[veh_id] = local.obs[veh_id]
             return
-        for veh_id, obs in local.obs.items():
-            self.uplink.send(veh_id, self.step, obs)
+        for veh_id in due:
+            self.uplink.send(veh_id, self.step, local.obs[veh_id])
             self.uplink.track(veh_id, self.RSU_ID, self.step)
 
     def rsu_view(self, local: Snapshot) -> Snapshot:
         """路側機に届いている最新の状態報告から，調停に使うスナップショットを組む。
 
         対象は今ネットワーク上にいる車だけ（退出は即時に知る簡略化）。報告が届いていない車は含めない。
-        理想通信では，届く報告が ``local`` と同じなので ``local`` をそのまま返す。
+        理想の上りでそろえて送るときは，届く報告が ``local`` と同じなので ``local`` をそのまま返す。各車の時計で送るときは，
+        理想の上りでも各車が最後に送った報告（最大 Tc − TIME_STEP 古い）で組む。
         """
         self.rsu_reports_total += len(local.obs)
-        if self.uplink.is_ideal:
+        if self.uplink.is_ideal and not self.own_clock:
             self.rsu_reports_used += len(local.obs)
             return local
         received: dict[str, VehObs] = {}
         for veh_id in local.obs:  # 走行中の車の順を保つ（lane_members の同順位の並びを local と揃える）
-            obs = self.uplink.latest(veh_id, self.RSU_ID, self.step)
+            if self.uplink.is_ideal:
+                obs = self._own_reports.get(veh_id)
+            else:
+                obs = self.uplink.latest(veh_id, self.RSU_ID, self.step)
             if obs is not None:
                 received[veh_id] = obs
         self.rsu_reports_used += len(received)

@@ -1,0 +1,43 @@
+diff --git a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc b/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
+index 370b289..538259a 100644
+--- a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
++++ b/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
+@@ -54,6 +54,14 @@ NrSlUeMacSchedulerFixedMcs::GetTypeId(void)
+                           BooleanValue(false),
+                           MakeBooleanAccessor(
+                               &NrSlUeMacSchedulerFixedMcs::m_allowMultipleDestinationsPerSlot),
++                          MakeBooleanChecker())
++            .AddAttribute("AllocateWholeTb",
++                          "Give the bytes of the TB that the buffers do not fill to the first allocated "
++                          "LC, so that every transmission of the grant (including the later SPS "
++                          "occasions, which keep the per-LC sizes of the selection) can carry the "
++                          "whole TB",
++                          BooleanValue(false),
++                          MakeBooleanAccessor(&NrSlUeMacSchedulerFixedMcs::m_allocateWholeTb),
+                           MakeBooleanChecker());
+     return tid;
+ }
+@@ -861,6 +869,11 @@ NrSlUeMacSchedulerFixedMcs::LogicalChannelPrioritization(
+ 
+         allocQueue.pop();
+     }
++    if (m_allocateWholeTb && !allocationInfo.m_allocatedRlcPdus.empty() &&
++        candResoTbSize > allocatedSize + 5)
++    {
++        allocationInfo.m_allocatedRlcPdus.front().size += candResoTbSize - allocatedSize - 5;
++    }
+ 
+     return dstIdSelected;
+ }
+diff --git a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.h b/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
+index 980a923..4ed5398 100644
+--- a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
++++ b/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
+@@ -535,6 +535,7 @@ class NrSlUeMacSchedulerFixedMcs : public NrSlUeMacScheduler
+     uint8_t m_t1{2}; //!< The offset in number of slots between the slot in which the resource
+                      //!< selection is triggered and the start of the selection window
+ 
++    bool m_allocateWholeTb{false}; //!< give the bytes of the TB the buffers do not fill to the first LC
+     bool m_prioToSps{true}; //!< Flag to give scheduling priority to logical channels that are
+                             //!< configured with SPS in case of priority tie
+     bool m_allowMultipleDestinationsPerSlot{
