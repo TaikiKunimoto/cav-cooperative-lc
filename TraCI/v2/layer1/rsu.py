@@ -12,6 +12,9 @@
   間の車が通り過ぎたところで要求車が入る（Layer2._yield_to_stopped）。
 - 本線へ移る速度まで加速している途中の合流車（``LCRequest.accelerating``）と、次に入る車線の前方に障害物がいる
   要求車（``LCRequest.blocked``）には、まだ提供車を割り当てない（鍵は他の要求車の提供車選びに使う）。
+- 締切の手前で止まる位置まで、協調車両を決め始める距離（``Safety.coop_start_distance``）より遠い車線変更車両にも、
+  まだ協調車両を割り当てない（``RSU._before_coop_start``。自分で移るのは止めない。鍵はほかの車線変更車両の協調車両
+  選びに使う）。
 """
 
 from typing import TYPE_CHECKING
@@ -68,6 +71,9 @@ class RSU:
             if req.defers_lane_change:
                 RuleTrace.hit("gate:rsu:defers_lane_change")
                 continue  # 加速の途中の合流車・障害物の手前の車は、まだ隙間を要さない（移れるようになってから割り当てる）
+            if RSU._before_coop_start(req):
+                RuleTrace.hit("gate:rsu:before_coop_start")
+                continue  # 協調車両を決め始める位置より手前（協調減速はまだ要らない。自分で移るのは止めない）
             provider = RSU._find_provider(req, key, snap, claimed, request_key)
             RuleTrace.hit("gate:rsu:assigned" if provider is not None else "gate:rsu:no_provider")
             if provider is not None:
@@ -88,13 +94,14 @@ class RSU:
             - 止まった要求車への選び方なし … 常に最近傍（入る場所の手前で止まれるかを見ない）
 
         障害物（停止車両）だけは除外する（gap を物理的に作れないため。優先度機構とは無関係）。加速の途中の合流車と
-        障害物の手前の要求車にも割り当てない（車の動きの前提で、優先度機構とは無関係）。
+        障害物の手前の要求車、協調車両を決め始める位置より手前の車線変更車両にも割り当てない（車の動きの前提で、優先度
+        機構とは無関係）。
         """
         if COOP_YIELD <= 0:
             return []
         assignments: list[Assignment] = []
         for _, req in keyed:
-            if req.defers_lane_change:
+            if req.defers_lane_change or RSU._before_coop_start(req):
                 continue
             step = 1 if req.direction == CarAction.CHANGE_LEFT else -1
             members = snap.lane_members.get(f"{snap.mainlane_edge}_{req.current_lane + step}", [])  # 縦位置降順
@@ -107,6 +114,12 @@ class RSU:
                 assignments.append(Assignment(requester_id=req.veh_id, provider_id=vid))
                 break  # 縦位置降順の最初の後続＝最近傍
         return assignments
+
+    @staticmethod
+    def _before_coop_start(req: LCRequest) -> bool:
+        """締切の手前で止まる位置（``end_pos`` の HOLD_END_MARGIN 手前）まで、協調車両を決め始める距離
+        （``Safety.coop_start_distance``）より遠いか。遠いうちは協調車両を決めない（車線変更車両が自分で移るのは止めない）。"""
+        return (req.end_pos - HOLD_END_MARGIN) - req.current_pos > Safety.coop_start_distance()
 
     @staticmethod
     def _find_provider(

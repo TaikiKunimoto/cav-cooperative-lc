@@ -165,6 +165,21 @@ class Safety:
         return Safety.leader_lookahead() if MOTION_MODEL > 0 else HOLD_MARGIN
 
     @staticmethod
+    def coop_start_distance() -> float:
+        """協調車両を決め始める、締切の手前で止まる位置までの距離（``RSU._before_coop_start``）。最高速度の車線変更
+        車両が、締切の手前で止まるための減速を始める範囲（``hold_region``）に入るまでに、真横にいた協調車両が快適な
+        減速で 1 台分の車間（車長 ＋ minGap ＋ 同じ速度で追う車間 ``follow_gap(v, v)``）を作り終えられるように、
+        その間に進む距離を足す::
+
+            hold_region() + v·sqrt(2·(VEH_LENGTH + MIN_GAP + follow_gap(v, v)) / COMFORT_DECEL)   （v = MAX_SPEED）
+
+        車間ができあがっている、いちばん遅い開始位置。これより遠くから協調車両を決めると、協調減速がまだ要らないうちから
+        続き、近くから決めると、車線変更車両が止まるための減速を始めるまでに車間ができない。"""
+        v = MAX_SPEED
+        slot = VEH_LENGTH + MIN_GAP + Safety.follow_gap(v, v)
+        return Safety.hold_region() + v * math.sqrt(2 * slot / COMFORT_DECEL)
+
+    @staticmethod
     def slot_length() -> float:
         """止まった車の後ろに、もう 1 台が止まって入れるだけの長さ（1 台分）: 車長 ＋ minGap ＋ 止まった車どうしの
         入れる車間。MOTION_MODEL では ``net_required(0, 0)``、そうでなければ余裕 2·LC_SAFETY_MARGIN。"""
