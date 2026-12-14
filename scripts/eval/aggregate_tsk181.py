@@ -35,16 +35,20 @@ run ごとの列（runs.csv）::
     by_q.csv          label・base・method・場面・Q ごと（f・seed 通算。率は要求数を足してから割る）
     by_scenario.csv   label・base・method・場面ごと（全グリッド通算）と by_scenario.md
     comm.csv          通信の指標の平均（通信を入れた run）
+    local_loss.csv・local_loss_by_q.csv・local_loss.md
+                      局所的なロスの指標（リンクごと。下の LocalLoss）。場面ごと・Q ごと・方式ごと（場面と Q を通算）
     ns3_prr_by_dist.csv   ns-3 の種類・距離 50 m ごとの届いた割合
     checks.md         run の数，版，検査の数が 0 でない run，ログが見つからない run
-    figures/*.png     達成率と平均旅行時間の Q ごとの図，Tc の図，遅延・ロスの図，ns-3 の距離ごとの届いた割合
+    figures/*.png     達成率と平均旅行時間の Q ごとの図，Tc の図，遅延・ロスの図，ns-3 の距離ごとの届いた割合，
+                      ns-3 の局所的なロスの Q ごとの図（続けて落ちた割合・情報が無かった割合）
 
 使い方（リポジトリ直下から）::
 
     uv run python scripts/eval/aggregate_tsk181.py --out <出力> \\
         --runs env5=<OUT_ROOT>/ideal/env5 --runs env5-noyield=<OUT_ROOT>/ideal/env5-noyield \\
         --runs obstacle7=<OUT_ROOT>/ideal/obstacle7 --runs realjct=<OUT_ROOT>/ideal/realjct \\
-        --runs stat=<OUT_ROOT>/stat --runs ns3=<OUT_ROOT>/ns3 --runs cam=<OUT_ROOT>/cam
+        --runs stat=<OUT_ROOT>/stat --runs ns3=<OUT_ROOT>/ns3 --runs cam=<OUT_ROOT>/cam \\
+        --runs ns3-realjct=<OUT_ROOT>/realjct
     # 12/11 の実在の JCT のように方式の名前が違うとき: --alias prop=v2 --alias noyield=v2-noyield-pos
 """
 
@@ -133,6 +137,7 @@ COMM_MEAN = [
 ] + ["rsu_report_coverage"]
 COMM_SUM = ["beliefs_stale", "beliefs_missing", "yields_no_info", "yields_stale", "dlc_unseen_requesters"]
 NS3_KINDS = ("uplink", "downlink", "v2v")
+LINKS = {"ul": "Uplink", "dl": "Downlink", "v2v": "V2V"}
 
 
 class RunFiles:
@@ -519,6 +524,102 @@ class Tables:
         return "\n".join(lines) + "\n"
 
 
+class LocalLoss:
+    """局所的なロスの指標（10/21 の先生のコメント）。通信路（上り・下り・車車間）ごとに，平均の届く割合では見えない
+    「まとまって落ちる」「届かないリンクがある」「使おうとした情報が無い」を表にする。
+
+    列（v2/comm.py の LinkStats.row と stats の列から作る）::
+
+        sends               リンク（送信者と受信者の組）ごとの送信の延べ数
+        prr                 届いた割合。送信数で重みを付けて足してから割る
+        loss_in_1s_runs     落ちた送信のうち，1 s 以上続けて落ちたランに入った割合。落ちた数で重みを付ける
+        ipg_ge_1s_mean      届く間隔が 1 s 以上あいた割合（run ごとの値の平均）
+        ipg_p999_s_max      届く間隔の 99.9 % 点 [s] の最大（run の中で最も悪い値）
+        link_prr_p10_mean   リンクごとの届いた割合の 10 % 点（悪い方から 1 割のリンク。run ごとの値の平均）
+        link_prr_min        リンクごとの届いた割合の最小（全 run で最も悪いリンク）
+        miss_rate           使おうとした情報が無かった割合（問い合わせの数で重みを付ける）
+        mean_age_s_mean     使った情報の平均の古さ [s]（run ごとの値の平均）
+    """
+
+    @staticmethod
+    def table(runs: pd.DataFrame, by: list[str]) -> pd.DataFrame | None:
+        sub = runs[runs["comm"] != "ideal"]
+        rows: list[dict[str, Any]] = []
+        for keys, g in sub.groupby(by, sort=True, dropna=False):
+            key_vals = keys if isinstance(keys, tuple) else (keys,)
+            for link in LINKS:
+                cols = [f"{link}_link_sends", f"{link}_link_prr"]
+                if any(c not in g for c in cols):
+                    continue
+                ok = g[cols].notna().all(axis=1) & (g[f"{link}_link_sends"] > 0)
+                if not ok.any():
+                    continue
+                d = g[ok]
+                sends = d[f"{link}_link_sends"]
+                lost = sends * (1 - d[f"{link}_link_prr"])
+                frac = d[f"{link}_loss_in_1s_runs"].fillna(0) if f"{link}_loss_in_1s_runs" in d else lost * 0
+                queries = g[f"{link}_queries"].fillna(0) if f"{link}_queries" in g else None
+                row = dict(zip(by, key_vals, strict=True))
+                row.update(
+                    link=link,
+                    runs=int(ok.sum()),
+                    sends=float(sends.sum()),
+                    prr=float((sends * d[f"{link}_link_prr"]).sum() / sends.sum()),
+                    loss_in_1s_runs=float((lost * frac).sum() / lost.sum()) if lost.sum() > 0 else None,
+                    ipg_ge_1s_mean=LocalLoss.col(d, f"{link}_ipg_ge_1s", "mean"),
+                    ipg_p999_s_max=LocalLoss.col(d, f"{link}_ipg_p999_s", "max"),
+                    link_prr_p10_mean=LocalLoss.col(d, f"{link}_link_prr_p10", "mean"),
+                    link_prr_min=LocalLoss.col(d, f"{link}_link_prr_min", "min"),
+                    miss_rate=(
+                        float((queries * g[f"{link}_miss_rate"].fillna(0)).sum() / queries.sum())
+                        if queries is not None and queries.sum() > 0
+                        else None
+                    ),
+                    mean_age_s_mean=LocalLoss.col(d, f"{link}_mean_age_s", "mean"),
+                )
+                rows.append(row)
+        if not rows:
+            return None
+        return pd.DataFrame(rows).round(5)
+
+    @staticmethod
+    def col(d: pd.DataFrame, name: str, how: str) -> float | None:
+        if name not in d or d[name].notna().sum() == 0:
+            return None
+        return float(getattr(d[name], how)())
+
+    @staticmethod
+    def markdown(tab: pd.DataFrame) -> str:
+        """方式ごと（場面と Q を通算）の表。リンクを横に並べる。"""
+
+        def pct(v: Any) -> str:
+            return "-" if v is None or pd.isna(v) else f"{100 * v:.2f}"
+
+        head = ["label", "method", "runs"]
+        metrics = [
+            ("prr", "届いた割合"),
+            ("loss_in_1s_runs", "1 s 以上続けて落ちた割合"),
+            ("link_prr_p10_mean", "リンクの届いた割合の 10 % 点"),
+            ("miss_rate", "情報が無かった割合"),
+        ]
+        cols = [f"{LINKS[link]} {label}" for _, label in metrics for link in LINKS]
+        lines = [
+            "# 局所的なロスの指標（方式ごと，場面と Q を通算。単位は %）",
+            "",
+            "| " + " | ".join(head + cols) + " |",
+            "|" + "---|" * (len(head) + len(cols)),
+        ]
+        for (label, method), g in tab.groupby(["label", "method"], sort=True):
+            by_link = {r["link"]: r for _, r in g.iterrows()}
+            runs = max(int(r["runs"]) for r in by_link.values())
+            cells = [str(label), str(method), str(runs)]
+            for key, _ in metrics:
+                for link in LINKS:
+                    cells.append(pct(by_link[link][key]) if link in by_link else "-")
+            lines.append("| " + " | ".join(cells) + " |")
+        return "\n".join(lines) + "\n"
+
+
 class Checks:
     """評価運用SOP の 4 節（実行後のサニティチェック）に当たる確認を checks.md に書く。"""
 
@@ -882,6 +983,41 @@ class Plots:
         return made
 
     @classmethod
+    def local_loss(cls, fig: Figures, tab_q: pd.DataFrame | None, runs: pd.DataFrame) -> list[Path]:
+        """ns-3 の方式ごとに，続けて落ちた割合と情報が無かった割合を Q に対して描く（場面ごとのパネル，リンクごとの線）。"""
+        if tab_q is None:
+            return []
+        made: list[Path] = []
+        ns3_methods = sorted(set(runs.loc[runs["comm"] == "ns3", "method"]))
+        for method in ns3_methods:
+            d = tab_q[tab_q["method"] == method].copy()
+            if d.empty:
+                continue
+            d["sym"] = d["scenario"].map(lambda s: ENV_SYMBOLS.get(s) or COND_SYMBOLS.get(s) or s)
+            d["panel"] = d.apply(cls.panel_name, axis=1)
+            order = sorted(set(d["panel"]))
+            for y, ylabel, short in (
+                ("loss_in_1s_runs", "Share of losses in runs >= 1 s", "loss_runs"),
+                ("miss_rate", "Share of lookups with no info", "miss"),
+            ):
+                p = fig.lines(
+                    d,
+                    "panel",
+                    order,
+                    "q",
+                    y,
+                    "link",
+                    LINKS,
+                    "Inflow Q [veh/h]",
+                    ylabel,
+                    f"local_{short}_{method}.png",
+                    f"{method}: {ylabel.lower()} (f and seeds pooled)",
+                )
+                if p:
+                    made.append(p)
+        return made
+
+    @classmethod
     def ns3_prr(cls, fig: Figures, prr: pd.DataFrame | None) -> list[Path]:
         if prr is None:
             return []
@@ -940,6 +1076,14 @@ def main() -> None:
     comm = Tables.comm(runs, ["label", "method", "scenario"])
     if comm is not None:
         comm.to_csv(out / "comm.csv", index=False)
+    local = LocalLoss.table(runs, ["label", "method", "scenario"])
+    local_q = LocalLoss.table(runs, ["label", "method", "scenario", "q"])
+    if local is not None and local_q is not None:
+        local.to_csv(out / "local_loss.csv", index=False)
+        local_q.to_csv(out / "local_loss_by_q.csv", index=False)
+        overall = LocalLoss.table(runs, ["label", "method"])
+        if overall is not None:
+            (out / "local_loss.md").write_text(LocalLoss.markdown(overall))
     prr = Tables.ns3_prr_by_dist(roots)
     if prr is not None:
         prr.to_csv(out / "ns3_prr_by_dist.csv", index=False)
@@ -948,6 +1092,7 @@ def main() -> None:
     if not args.no_figures:
         fig = Figures(out / "figures")
         made += Plots.ideal(fig, by_q) + Plots.tc(fig, runs) + Plots.stat(fig, runs) + Plots.ns3_prr(fig, prr)
+        made += Plots.local_loss(fig, local_q, runs)
     print(f"[aggregate_tsk181] run {len(runs)} 本 → {out}（図 {len(made)} 枚）")
     for p in problems:
         print(f"  確認: {p}")
