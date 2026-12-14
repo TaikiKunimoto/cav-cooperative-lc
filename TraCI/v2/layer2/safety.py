@@ -28,8 +28,8 @@ from v2.constants import (
 )
 from v2.lc_request import LCRequest
 
-# 反応の遅れ τr: 判定の step の次に指令が効き（1 step）、もう 1 step を安全側に足し、実車の加減速の遅れを足す
-REACTION_LAG: float = 2 * TIME_STEP + ACTUATION_DELAY
+# 反応の遅れ τr: 判定の step の次に指令が効き（1 step）、実車の加減速の遅れを足す
+REACTION_LAG: float = TIME_STEP + ACTUATION_DELAY
 if MOTION_MODEL > 0:
     if not TIME_HEADWAY > REACTION_LAG:
         raise ValueError(
