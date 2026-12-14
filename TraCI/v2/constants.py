@@ -192,6 +192,10 @@ V2V_DELAY: float = 0.0  # [s] 車車間の一方向遅延
 V2V_LOSS: float = 0.0  # 車車間のロス率
 V2V_LOSS_BURST: float = 0.0  # 車車間の P(L|L)（0 は独立）
 V2V_TTL: float = 0.5  # [s] 車が届いた協調メッセージを使い続ける時間
+# 状態報告を送る時刻。0（既定）: 全車が調停の step にそろって送る。1: 各車が自分の時計で送る（道路に入った step から
+# Tc ごと）。路側機は調停のときに，各車から届いている最新の報告を使う（最大 Tc − TIME_STEP 古い）。
+# Tc = TIME_STEP では，どちらも毎 step 全車が送るので同じ結果になる
+REPORT_OWN_CLOCK: float = 0.0
 
 # --- 通信シミュレータ（ns-3）との連携（v2/cosim.py，``--cosim-port`` のときだけ使う）---
 # 届くかどうかと遅延は ns-3 が決め，上の *_DELAY・*_LOSS は使わない（TTL は使う）。メッセージの大きさは ns-3 に渡す
