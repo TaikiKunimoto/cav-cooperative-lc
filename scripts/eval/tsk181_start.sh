@@ -6,7 +6,7 @@
 #     "$EVAL_TREE"/scripts/eval/tsk181_start.sh [--dry-run] [--sample N] [--slots N] [--cap 名前=本数 ...]
 #
 #   --dry-run        確かめとリストの書き出しだけをして，並ぶ順を見せて終える（run は始めない）
-#   --sample N       各リストの先頭 N 本だけを回す（版が決まったあとの 1 本の時間の測り直しと動作確認）。
+#   --sample N       各リストから先頭を含めて等間隔に N 本だけを回す（版が決まったあとの 1 本の時間の測り直しと動作確認）。
 #                    1 本が何時間もかかる ns3_cam・ns3_realjct は入れない。状態は $OUT_ROOT/queue-sample/
 #   --slots N        同時に回す本数（既定 20）。回している間は $OUT_ROOT/queue/slots に数を書けば変えられる
 #   --cap 名前=本数  種類の上限（既定 ns3_cam=8）。何度でも。回している間は $OUT_ROOT/queue/caps で変えられる
@@ -69,7 +69,10 @@ if [ "$sample" -gt 0 ]; then
   caps=()
   state="$OUT_ROOT/queue-sample"
   mkdir -p "$lists/sample"
-  for n in "${order[@]}"; do head -n "$sample" "$lists/$n.txt" > "$lists/sample/$n.txt"; done
+  for n in "${order[@]}"; do  # 先頭（同じ seed の中でいちばん重い run）から等間隔に N 本
+    step=$(( $(wc -l < "$lists/$n.txt") / sample )); [ "$step" -ge 1 ] || step=1
+    awk -v s="$step" -v n="$sample" '(NR - 1) % s == 0 { print; if (++c >= n) exit }' "$lists/$n.txt" > "$lists/sample/$n.txt"
+  done
   lists="$lists/sample"
 fi
 qargs=(run --state "$state" --slots "$slots" ${caps[@]+"${caps[@]}"})
