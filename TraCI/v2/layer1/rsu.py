@@ -146,16 +146,20 @@ class RSU:
 
         if SIMPLE_PAIR >= 6:
             # 要求車のすぐ後ろ（間に車がいない）の 1 台だけを候補にする。その後ろの車が下がっても、空くのは間の車の
-            # 後ろで要求車の後ろは空かないので選ばない（すぐ後ろの車が取られている・譲れないなら誰も選ばない）
-            behind = next(
-                (
-                    vid
-                    for vid in members
-                    if (p := snap.obs[vid].lane_pos) is not None
-                    and Safety.is_behind(p, vid, req.current_pos, req.veh_id)
-                ),
-                None,
-            )
+            # 後ろで要求車の後ろは空かないので選ばない（すぐ後ろの車が取られている・譲れないなら誰も選ばない）。
+            # 7 は、要求車が保持の位置で止まって待つとしても、その後ろで止まれない車を間の車に数えない（その車は
+            # 止まった要求車の横を通り過ぎるので、次の車が下がれば要求車の後ろが空く）
+            hold = req.end_pos - HOLD_END_MARGIN
+            behind: str | None = None
+            for vid in members:
+                o = snap.obs[vid]
+                if o.lane_pos is None or not Safety.is_behind(o.lane_pos, vid, req.current_pos, req.veh_id):
+                    continue
+                if SIMPLE_PAIR >= 7 and not RSU._stops_behind_hold(hold, o):
+                    RuleTrace.hit("gate:rsu7:skip_passing")
+                    continue
+                behind = vid
+                break
             if behind is not None and behind not in viable:
                 RuleTrace.hit("gate:rsu6:behind_not_viable")
             viable = [behind] if behind is not None and behind in viable else []
@@ -218,6 +222,18 @@ class RSU:
         return None
 
     @staticmethod
+    def _stops_behind_hold(hold: float, o: VehObs) -> bool:
+        """要求車が保持の位置 ``hold``（前端）で止まって待つとしても、車 ``o`` がその後ろで止まれるか（選び方 5〜7 の式。
+        選び方 7 では、すぐ後ろの車を探すときにも使う）。MOTION_MODEL では反応の遅れのあと COMFORT_DECEL で、そうで
+        なければ YIELD_DECEL で止まっても、止まった車どうしの挿入の車間（``Safety.net_required(0, 0)``）が残る車。
+        """
+        assert o.lane_pos is not None
+        room = hold - VEH_LENGTH - MIN_GAP - o.lane_pos  # 要求車が保持の位置で止まったときの後ろの車間
+        if MOTION_MODEL > 0:
+            return room - Safety.yield_stop_distance(o.speed) >= Safety.net_required(0.0, 0.0)
+        return room - o.speed**2 / (2 * YIELD_DECEL) >= Safety.net_required(0.0, 0.0)
+
+    @staticmethod
     def _simple_provider(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
         """SIMPLE_PAIR の選び方。前の Tc の提供車が続ける条件を満たせばそのまま続け（要求車が入るまで替えない）、
         満たさなければ選ぶ条件を満たす最も近い車を選ぶ。``viable`` は縦位置降順（先頭＝最近傍）。
@@ -228,8 +244,9 @@ class RSU:
         - 2: 選ぶ・続けるとも 1 つの式: 提供車が YIELD_DECEL で止まるまで下がる間（要求車は今の速度のまま）に、要求車の
           後ろに入るのに要る隙間ができる車（横の車も、要求車が速ければ入る。要求車が止まっていれば 1 と同じ）。
         - 3: 1 の車に加えて、要求車が YIELD_MIN_SPEED 以上で動いているときは横の車も（続けるのも同じ）。
-        - 5（6 も同じ式。6 は候補がすぐ後ろの 1 台だけ）: 要求車が保持の位置（締切か前の障害物の手前）で止まって待つと
-          しても、その後ろで YIELD_DECEL（MOTION_MODEL では反応の遅れのあと COMFORT_DECEL）で止まれる車（要求車の速度は使わない。止まって保持している要求車には、その後ろで止まれる車）。
+        - 5（6・7 も同じ式。6・7 は候補がすぐ後ろの 1 台だけ）: 要求車が保持の位置（締切か前の障害物の手前）で止まって
+          待つとしても、その後ろで止まれる車（``_stops_behind_hold``。要求車の速度は使わない。止まって保持している
+          要求車には、その後ろで止まれる車）。
         """
         me = snap.obs[req.veh_id]
         v_req = me.speed
@@ -245,10 +262,7 @@ class RSU:
             if o.lane_pos is None:
                 return False
             if SIMPLE_PAIR >= 5:
-                room = hold - VEH_LENGTH - MIN_GAP - o.lane_pos  # 要求車が保持の位置で止まったときの後ろの車間
-                if MOTION_MODEL > 0:  # 反応の遅れのあと快適な減速で止まっても、止まった車どうしの挿入の車間が残る
-                    return room - Safety.yield_stop_distance(o.speed) >= Safety.net_required(0.0, 0.0)
-                return room - o.speed**2 / (2 * YIELD_DECEL) >= Safety.net_required(0.0, 0.0)
+                return RSU._stops_behind_hold(hold, o)
             gap = gap_of(o)
             if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
                 return gap + o.speed * (v_req - o.speed / 2) / YIELD_DECEL >= need
