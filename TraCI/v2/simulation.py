@@ -34,7 +34,14 @@ from v2.constants import (
 from v2.comm import CommLayer
 from v2.cosim import Ns3Link
 from v2.environment import Environment, Group
-from v2.feasibility import ChainedLaneChanges, Feasibility, LanePositions, LaneChangeReversals, StrandedVehicles
+from v2.feasibility import (
+    ChainedLaneChanges,
+    Feasibility,
+    LanePositions,
+    LaneChangeReversals,
+    MinGapViolations,
+    StrandedVehicles,
+)
 from v2.layer1.priority import EDF, FCFS, Key, KeyedRequest
 from v2.layer1.rsu import RSU, Assignment
 from v2.layer2.discretionary import Discretionary, DiscretionaryCounts
@@ -168,6 +175,7 @@ class V2Simulation(BaseModel):
         reversals = LaneChangeReversals()  # 車線を移ってすぐ元の車線へ戻った数（0 であるべき）
         chained = ChainedLaneChanges()  # 車線を移ってすぐ、もう 1 回車線を移った数（次の step・先へ。観測のみ）
         stranded = StrandedVehicles()  # 操作を持たずにルートへ続かない車線にいた車の数（0 であるべき）
+        min_gap = MinGapViolations()  # 前の車との車間が最小車間距離を割った回数（衝突は車体が重なったときだけ）
         discretionary = DiscretionaryCounts()  # 任意の車線変更の回数と、条件 4・5 で止めた回数
         arbitration_timing = ArbitrationTiming()  # 調停 1 周期ごとの計算時間（壁時計。調停の結果は変えない）
 
@@ -251,6 +259,7 @@ class V2Simulation(BaseModel):
             reversals.update(prev_lanes, cur_lanes, current_time)
             chained.update(prev_lanes, cur_lanes, current_time)
             stranded.update(active, self.env.mainlane_edge)
+            min_gap.update((veh.id, veh.leader_distance) for veh in active)
             prev_lanes = cur_lanes
 
             # --- 突発障害物（位置到達トリガ）。appear_time 以降、指定レーンで pos に到達した最初の車を停止＝障害物化 ---
@@ -427,6 +436,7 @@ class V2Simulation(BaseModel):
         )
         print(f"Feasibility: vehicles in a lane off their route without an operation: {stranded.count} (should be 0)")
         print(chained.summary_line())
+        print(min_gap.summary_line())
         print(
             f"Discretionary: lane changes: {discretionary.lane_changes}; blocked (vehicle-steps) by provider role: "
             f"{discretionary.blocked_provider}; by requester clearance: {discretionary.blocked_clearance}"

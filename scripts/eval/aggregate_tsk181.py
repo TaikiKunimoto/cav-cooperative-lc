@@ -23,6 +23,10 @@ run ごとの列（runs.csv）::
                                                     avoid_total に入っていない数，終わりに封鎖の車線に残った車の数
     occupied・pass_through・reversals・lane_end・stranded・teleports・tie_rounds・double_assign
                                                     ログにある現実性の検査と調停の検査（どれも 0 のはず）
+    min_gap・min_gap_veh・min_gap_steps・min_gap_deepest
+                                                    前の車との車間が最小車間距離を割った回数（0 のはず）・車の数・
+                                                    車と step の数・最も深く割った値 [m]（衝突は車体が重なったときだけ
+                                                    数える版から。行が無い古い版の run は空）
     ebrake                                          急ブレーキの数（0 とは限らないので参考）
     lc_next_step・lc_next_step_veh・lc_onward・lc_onward_veh
                                                     車線を移った次の step にまた移った数と車の数，3 s 以内に元の
@@ -88,6 +92,10 @@ FEASIBILITY_RE = re.compile(
     r"lane changes back within [0-9.]+ s: (\d+)"
 )
 STRANDED_RE = re.compile(r"vehicles in a lane off their route without an operation: (\d+)")
+MIN_GAP_RE = re.compile(
+    r"times below the minimum gap \([0-9.]+ m\): (\d+) \((\d+) vehicles, (\d+) vehicle-steps\); "
+    r"deepest: (-?[0-9.]+|-) m"
+)
 CHAINED_RE = re.compile(
     r"lane changes again in the next step: (\d+) \((\d+) vehicles\); "
     r"onward lane changes within [0-9.]+ s: (\d+) \((\d+) vehicles\)"
@@ -114,9 +122,10 @@ COUNT_CHECKS = [
     "teleports",
     "tie_rounds",
     "double_assign",
+    "min_gap",
 ]
 CHAINED_COLS = ["lc_next_step", "lc_next_step_veh", "lc_onward", "lc_onward_veh"]
-INFO_COUNTS = ["ebrake", *CHAINED_COLS]
+INFO_COUNTS = ["ebrake", "min_gap_veh", "min_gap_steps", *CHAINED_COLS]
 SUM_COLS = [
     "mlc_total",
     "mlc_completed",
@@ -345,6 +354,10 @@ class RunRow:
             "tie_rounds",
             "double_assign",
             *CHAINED_COLS,
+            "min_gap",
+            "min_gap_veh",
+            "min_gap_steps",
+            "min_gap_deepest",
         ]
         out: dict[str, Any] = dict.fromkeys(keys)
         out["log_found"] = path is not None
@@ -353,6 +366,9 @@ class RunRow:
         text = path.read_text(errors="ignore")
         if (fm := FEASIBILITY_RE.search(text)) is not None:
             out["occupied"], out["pass_through"], out["reversals"] = int(fm[1]), int(fm[2]), int(fm[3])
+        if (gm := MIN_GAP_RE.search(text)) is not None:
+            out["min_gap"], out["min_gap_veh"], out["min_gap_steps"] = int(gm[1]), int(gm[2]), int(gm[3])
+            out["min_gap_deepest"] = None if gm[4] == "-" else float(gm[4])
         if (cm := CHAINED_RE.search(text)) is not None:
             for i, col in enumerate(CHAINED_COLS, start=1):
                 out[col] = int(cm[i])
