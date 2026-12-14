@@ -55,7 +55,7 @@ py="$EVAL_TREE/.venv/bin/python"
 [ -x "$py" ] || fail "$py がありません（EVAL_TREE で uv sync する）"
 dirty=$(git -C "$EVAL_TREE" status --porcelain | wc -l | tr -d ' ')
 [ "$dirty" = 0 ] || fail "EVAL_TREE に未コミットの変更が $dirty 行あります（評価運用SOP: clean な版で回す）"
-[ -x "$NS3_BIN" ] || fail "NS3_BIN（$NS3_BIN）が実行できません"
+[ -x "$NS3_BIN" ] || fail "NS3_BIN（${NS3_BIN}）が実行できません"
 command -v sumo > /dev/null || fail "sumo が見つかりません（~/.sumo-env か SUMO_HOME と PATH）"
 command -v uv > /dev/null || fail "uv が見つかりません"
 sha=$(git -C "$EVAL_TREE" rev-parse HEAD)
@@ -92,4 +92,4 @@ mkdir -p "$state"
 detach=(nohup)
 if command -v setsid > /dev/null; then detach=(setsid nohup); fi
 "${detach[@]}" "$py" "$EVAL_TREE/scripts/eval/job_queue.py" "${qargs[@]}" >> "$state/nohup.out" 2>&1 < /dev/null &
-echo "始めました（pid $!，状態 $state）。様子: $py $EVAL_TREE/scripts/eval/job_queue.py status --state $state"
+echo "始めました（pid $!，状態 ${state}）。様子: $py $EVAL_TREE/scripts/eval/job_queue.py status --state $state"
