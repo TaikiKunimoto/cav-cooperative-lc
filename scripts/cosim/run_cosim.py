@@ -54,7 +54,10 @@ def free_ports(count: int) -> list[int]:
 
 
 def rsu_position(env_name: str) -> tuple[float, float]:
-    """評価環境の調停区間の中央（中央の車線の，長さの半分の位置）。SUMO のネットワーク座標。"""
+    """評価環境の調停区間の中央（中央の車線の，長さの半分の位置）。SUMO のネットワーク座標。
+
+    区間が複数の edge の連なり（``zone_edges``）のときは，各 edge の中央の車線の形をつないだ折れ線の，長さの半分の位置。
+    """
     sys.path.insert(0, str(TRACI_DIR))
     import sumolib
 
@@ -68,9 +71,16 @@ def rsu_position(env_name: str) -> tuple[float, float]:
     if net_elem is None:
         raise SystemExit(f"{cfg} に net-file がありません")
     net = sumolib.net.readNet(str(cfg.parent / net_elem.get("value", "")))
-    lanes = net.getEdge(env.mainlane_edge).getLanes()
-    lane = lanes[len(lanes) // 2]
-    x, y = sumolib.geomhelper.positionAtShapeOffset(lane.getShape(), lane.getLength() / 2)
+    if not env.zone_edges:
+        lanes = net.getEdge(env.mainlane_edge).getLanes()
+        lane = lanes[len(lanes) // 2]
+        x, y = sumolib.geomhelper.positionAtShapeOffset(lane.getShape(), lane.getLength() / 2)
+        return float(x), float(y)
+    shape: list[tuple[float, float]] = []
+    for zone_edge in env.zone_edges:
+        lanes = net.getEdge(zone_edge.edge).getLanes()
+        shape.extend(lanes[len(lanes) // 2].getShape())  # つなぎ目は前の edge の終わりから次の始まりへの直線
+    x, y = sumolib.geomhelper.positionAtShapeOffset(shape, sumolib.geomhelper.polyLength(shape) / 2)
     return float(x), float(y)
 
 
