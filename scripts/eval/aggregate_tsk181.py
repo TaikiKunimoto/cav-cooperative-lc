@@ -18,6 +18,9 @@ run ごとの列（runs.csv）::
     mlc_rate・avoid_rate・combined_rate            必須の車線変更だけ・回避だけ・両方を合わせた達成率（3 つとも出す）
     collisions・canceled・avg_speed・avg_travel_time・exit_throughput   安全と流れ（exit_throughput は aggregate.py と同じ定義）
     throughput_post・max_queue_m                   封鎖のある run だけ（__obstacle_summary.csv）
+    avoid_requests・avoid_uncounted・avoid_stuck_end
+                                                    封鎖のある run だけ。sidecar の回避の要求数，そのうち本体 CSV の
+                                                    avoid_total に入っていない数，終わりに封鎖の車線に残った車の数
     occupied・pass_through・reversals・lane_end・stranded・teleports・tie_rounds・double_assign
                                                     ログにある現実性の検査と調停の検査（どれも 0 のはず）
     ebrake                                          急ブレーキの数（0 とは限らないので参考）
@@ -104,6 +107,9 @@ SUM_COLS = [
     "mlc_completed",
     "avoid_total",
     "avoid_completed",
+    "avoid_requests",
+    "avoid_uncounted",
+    "avoid_stuck_end",
     "canceled",
     *COUNT_CHECKS,
     *INFO_COUNTS,
@@ -277,6 +283,11 @@ class RunRow:
         obst = cls.last_row(files.sidecar("__obstacle_summary.csv")) or {}
         row["throughput_post"] = cls.num(obst.get("throughput_post_vph"))
         row["max_queue_m"] = cls.num(obst.get("max_queue_m"))
+        row["avoid_requests"] = cls.num(obst.get("avoid_requests"))
+        row["avoid_stuck_end"] = cls.num(obst.get("avoid_stuck_at_end"))
+        row["avoid_uncounted"] = (
+            row["avoid_requests"] - (row["avoid_total"] or 0) if row["avoid_requests"] is not None else None
+        )
         row.update(cls.log_counts(files.log()))
         req_path = files.sidecar("__requests.csv")
         stopped = RequestStats.read(req_path)["stopped_time"] if req_path.exists() else pd.Series(dtype=float)
@@ -537,6 +548,7 @@ class Checks:
             cols = ["label", "method", "scenario", "q", "f", "seed", *COUNT_CHECKS]
             lines.append(Checks.md_table(nonzero[cols]))
             problems.append(f"0 のはずの数が 0 でない run が {len(nonzero)} 本")
+        lines += Checks.avoid_uncounted(runs, problems)
         missing_log = runs[~runs["log_found"]]
         lines += ["", f"## ログが見つからない run: {len(missing_log)} 本", ""]
         lines += [
@@ -548,6 +560,47 @@ class Checks:
         lines += ["", f"## 読めなかったファイル: {len(skipped)} 件", ""] + [f"- {s}" for s in skipped[:30]]
         path.write_text("\n".join(lines) + "\n")
         return problems
+
+    @staticmethod
+    def avoid_uncounted(runs: pd.DataFrame, problems: list[str]) -> list[str]:
+        """封鎖のある run の，回避の要求の数え漏れ（sidecar の要求数 − 本体 CSV の avoid_total）。
+
+        数えられなかった回避がどうなったかは本体 CSV に無いので，同じ run の「終わりに封鎖の車線に残った車」と
+        衝突が 0 かを並べる。どちらも 0 なら，数えられなかった回避も全部完了している。
+        """
+        lines = ["", "## 回避の要求の数え漏れ（封鎖のある run）", ""]
+        obs = runs[runs["avoid_requests"].notna()] if "avoid_requests" in runs else runs.iloc[0:0]
+        if obs.empty:
+            return [*lines, "封鎖のある run なし"]
+        unc = obs["avoid_uncounted"].fillna(0)
+        open_end = (obs["avoid_stuck_end"].fillna(0) > 0) | (obs["collisions"].fillna(0) > 0)
+        lines.append(
+            f"- 数えられなかった数の合計 {unc.sum():g} / sidecar の要求数 {obs['avoid_requests'].sum():g}，"
+            f"数え漏れのある run {int((unc > 0).sum())} / {len(obs)} 本"
+        )
+        lines.append(
+            f"- 数え漏れがあり，終わりに封鎖の車線に残った車か衝突がある run: {int(((unc > 0) & open_end).sum())} 本"
+        )
+        lines.append(f"- 数えられなかった数が負の run: {int((unc < 0).sum())} 本")
+        g = (
+            obs.assign(has_unc=(unc > 0).astype(int))
+            .groupby(["label", "method", "scenario"], sort=True)
+            .agg(
+                runs=("seed", "size"),
+                uncounted=("avoid_uncounted", "sum"),
+                requests=("avoid_requests", "sum"),
+                runs_uncounted=("has_unc", "sum"),
+                stuck_end=("avoid_stuck_end", "sum"),
+                collisions=("collisions", "sum"),
+            )
+            .reset_index()
+        )
+        lines += ["", Checks.md_table(g)]
+        if ((unc > 0) & open_end).any():
+            problems.append("回避の数え漏れがあり，終わりに封鎖の車線に残った車か衝突がある run がある（checks.md）")
+        if (unc < 0).any():
+            problems.append("回避の数えられなかった数が負の run がある（checks.md）")
+        return lines
 
     @staticmethod
     def md_table(df: pd.DataFrame) -> str:
