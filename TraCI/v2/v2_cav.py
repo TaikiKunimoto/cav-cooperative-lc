@@ -325,6 +325,68 @@ class V2CAV(BaseModel):
             )
         return rows
 
+    # 回避の要求の個票（__avoid_requests.csv）の列。障害物のある run では空でもヘッダを書く
+    AVOIDANCE_REQUEST_FIELDS: ClassVar[list[str]] = [
+        "veh_id",
+        "env",
+        "phase",
+        "route",
+        "blocked_lane",
+        "target_lane",
+        "deadline_pos",
+        "beyond_section",
+        "activation_time",
+        "activation_pos",
+        "leave_time",
+        "leave_pos",
+        "completion_time",
+        "completion_pos",
+        "completed_in_time",
+        "collided",
+        "final_lane",
+        "final_lane_pos",
+        "leave_min_speed",
+        "min_speed",
+        "stopped_time",
+    ]
+
+    def avoidance_request_rows(self, env_name: str, collided: bool, phase: str) -> "list[dict[str, Any]]":
+        """活性化済みの回避の操作の個票行を返す（完了した要求を含む。記録だけ）。
+
+        completion_* は障害物の位置を通過した時刻と縦位置（区間の後ろの障害物は避ける車線に着いた時刻と縦位置）、
+        leave_* は障害物の手前で障害物の車線を初めて出た時刻と縦位置。min_speed・stopped_time は活性化から完了まで、
+        leave_min_speed は活性化から障害物の車線を出るまでの値。未完了・未退出は空欄。障害物になった車は出さない。
+        """
+        if not self.counts_in_deadline_stats():
+            return []
+        return [
+            {
+                "veh_id": self.id,
+                "env": env_name,
+                "phase": phase,
+                "route": self.route,
+                "blocked_lane": op.blocked_lane,
+                "target_lane": op.target_lane,
+                "deadline_pos": op.deadline_pos,
+                "beyond_section": op.beyond_section,
+                "activation_time": op.activation_time,
+                "activation_pos": op.activation_pos,
+                "leave_time": op.leave_time,
+                "leave_pos": op.leave_pos,
+                "completion_time": op.completion_time,
+                "completion_pos": op.completion_pos,
+                "completed_in_time": op.completed_in_time,
+                "collided": collided,
+                "final_lane": self.lane,
+                "final_lane_pos": self.lane_pos,
+                "leave_min_speed": op.leave_min_speed,
+                "min_speed": op.min_speed,
+                "stopped_time": round(op.stopped_time, 6),  # 0.1 s の足し算の丸め誤差を落とす
+            }
+            for op in self.operations
+            if op.is_avoidance and op.activated
+        ]
+
     def update_request_speed(self) -> None:
         """活性化済みで未完了の操作に、この step の速度で最低速度・1 m/s 未満だった時間を更新する（要求個票の min_speed・stopped_time。全ポリシー共通）。"""
         for op in self.operations:
@@ -334,6 +396,9 @@ class V2CAV(BaseModel):
                 op.min_speed = self.speed
             if self.speed < YIELD_MIN_SPEED:
                 op.stopped_time += TIME_STEP
+            if op.is_avoidance and op.leave_time is None:
+                if op.leave_min_speed is None or self.speed < op.leave_min_speed:
+                    op.leave_min_speed = self.speed
 
     def record_wait_rule(self, rule: str) -> None:
         """この step に採用した速度の規則が保持なら、要求を出している操作に数える（要求個票の hold_*）。
@@ -424,9 +489,21 @@ class V2CAV(BaseModel):
             if op.completed_in_time or op.is_return or not op.activated:
                 continue  # 要求を出し始める前の操作（区間の手前の本線など）は、まだ数えない
             if op.is_avoidance:
+                # 障害物の手前で障害物の車線を初めて出た時刻と縦位置（回避の要求の個票用。記録だけ）
+                if (
+                    op.leave_time is None
+                    and op.blocked_lane is not None
+                    and self.lane != op.blocked_lane
+                    and self.lane_pos is not None
+                    and self.lane_pos < op.deadline_pos
+                ):
+                    op.leave_time = self.sim_time
+                    op.leave_pos = self.lane_pos
                 # 区間の後ろの障害物は区間の中で通過を見られないので、避ける車線に着いたら達成とする
                 if op.is_done(self.lane, self.lane_pos) or (op.beyond_section and self.lane == op.target_lane):
                     op.completed_in_time = True
+                    op.completion_time = self.sim_time  # 回避の要求の個票用（記録だけ）
+                    op.completion_pos = self.lane_pos
             elif op.reached_target_in_time(self.lane, self.lane_pos):
                 op.completed_in_time = True
                 op.completion_time = self.sim_time

@@ -77,6 +77,12 @@ class LCOperation(BaseModel):
     # 活性化から完了までに速度が YIELD_MIN_SPEED（1 m/s。「譲って止まる」の判定と同じ値）未満だった時間 [s]。
     # min_speed と同じ窓（活性化済みで未完了の step。完了した step は含めない）を 1 step = TIME_STEP ずつ数える
     stopped_time: float = 0.0
+    # 回避の操作だけの記録（回避の要求の個票 __avoid_requests.csv 用。挙動には使わない）。回避の完了（completion_*）は
+    # 障害物の位置の通過なので、それとは別に、活性化のあと障害物の手前で障害物の車線を初めて出た時刻と縦位置を持つ
+    blocked_lane: int | None = None  # 障害物の車線（回避の操作を付けたときの車の車線）
+    leave_time: float | None = None
+    leave_pos: float | None = None
+    leave_min_speed: float | None = None  # 活性化から障害物の車線を出るまでの最低速度 [m/s]（出た step は含めない）
 
     @staticmethod
     def request_start(deadline_pos: float, margin: float) -> float:
