@@ -109,7 +109,8 @@ ELAPSED_RE = re.compile(r"Elapsed \(wall clock\) time \(h:mm:ss or m:ss\): (?:(\
 NOYIELD_SET = "COOP_YIELD=0"
 BASE_LABELS = {"v2": "Proposed", "v2-noyield-pos": "No cooperative deceleration"}
 BASE_SHORT = {"v2": "Proposed", "v2-noyield-pos": "No coop. decel."}
-ENV_SYMBOLS = {"diverge": "E1", "merge": "E2", "straight_obs": "E3", "weave": "E4", "weave2": "E5"}
+# 環境の記号。合流・分流・封鎖付き直線・片側織り込み・両側織り込みの順で、5 シナリオの図のパネルもこの順に並ぶ
+ENV_SYMBOLS = {"merge": "E1", "diverge": "E2", "straight_obs": "E3", "weave": "E4", "weave2": "E5"}
 COND_SYMBOLS = {c.scenario: c.cid.upper() for c in CONDITIONS}
 # 0 のはずの数（checks.md に 0 でない run を並べる）。急ブレーキ（ebrake）は 0 とは限らないので参考に回す
 COUNT_CHECKS = [
