@@ -155,6 +155,7 @@ class V2Simulation(BaseModel):
         tc_accumulator = 0.0
         mandatory_failures: list[dict[str, Any]] = []  # 新定義で未達成となった必須LC要求の個票（run 終了時に CSV へ）
         mandatory_requests: list[dict[str, Any]] = []  # 全必須LC要求の個票（成功含む。完了余裕 margin 評価用）
+        avoidance_requests: list[dict[str, Any]] = []  # 回避の要求の個票（成功含む。障害物のある run だけ書く）
         inflow_closed = False  # simulation_time 到達時に一度だけ未発進車を除去（ドレーン開始）
         last_request_log_sec = -1
         tie_events = 0  # Phase A の鍵に同点が出た Tc ラウンド数（デッドロックフリーなら 0）
@@ -220,6 +221,7 @@ class V2Simulation(BaseModel):
                     if obstacle_metrics is not None:
                         obstacle_metrics.on_exit(veh)
                     mandatory_requests += veh.mandatory_request_rows(self.env.name, vid in self.collided_ids, "exit")
+                    avoidance_requests += veh.avoidance_request_rows(self.env.name, vid in self.collided_ids, "exit")
                     continue
 
                 # 混雑で未発進の車両
@@ -408,6 +410,7 @@ class V2Simulation(BaseModel):
             veh.record_deadline_outcome(stats, veh.id in self.collided_ids)
             mandatory_failures += veh.mandatory_failure_rows(self.env.name, veh.id in self.collided_ids, "end")
             mandatory_requests += veh.mandatory_request_rows(self.env.name, veh.id in self.collided_ids, "end")
+            avoidance_requests += veh.avoidance_request_rows(self.env.name, veh.id in self.collided_ids, "end")
 
         stats.write_mandatory_failures(mandatory_failures)
         if obstacle_metrics is not None:
@@ -415,6 +418,8 @@ class V2Simulation(BaseModel):
             for suffix, rows in obstacle_metrics.summary_rows(still_running, get_sim_time()).items():
                 stats.write_sidecar(suffix, rows)
         stats.write_mandatory_requests(mandatory_requests, V2CAV.MANDATORY_REQUEST_FIELDS)
+        if self.obstacle is not None:
+            stats.write_table("__avoid_requests.csv", avoidance_requests, V2CAV.AVOIDANCE_REQUEST_FIELDS)
         if not self.policy.is_noncooperative:
             stats.write_sidecar("__discretionary.csv", [discretionary.summary_row()])
             stats.write_sidecar("__arbitration.csv", arbitration_timing.cycle_rows())

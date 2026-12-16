@@ -220,6 +220,18 @@ class SimulationStatistics:
             writer.writeheader()
             writer.writerows(rows)
 
+    def write_table(self, suffix: str, rows: list[dict[str, Any]], fieldnames: list[str]) -> None:
+        """行を `<結果CSV名><suffix>` に書き出す。write_sidecar と違い、行ゼロでもヘッダだけのファイルを作る。
+
+        「ファイルが無い＝その計測が無い版の run」と区別するため（回避の要求の個票 `__avoid_requests.csv` など）。
+        行のキーが fieldnames と一致しなければ DictWriter が例外を出す（黙って欠損させない）。
+        """
+        stem = self.filename[: -len(".csv")] if self.filename.endswith(".csv") else self.filename
+        with open(stem + suffix, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="raise")
+            writer.writeheader()
+            writer.writerows(rows)
+
     def write_mandatory_requests(self, rows: list[dict[str, Any]], fieldnames: list[str]) -> None:
         """全必須LC要求（成功含む）の個票を `<結果CSV名>__requests.csv` に書き出す（完了余裕 margin 評価用）。
 

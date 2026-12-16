@@ -285,6 +285,7 @@ class Obstacle(BaseModel):
                 request_from=avoid_from,
                 is_avoidance=True,
                 beyond_section=beyond,
+                blocked_lane=self.lane,
             )
             if LCRequest.in_activation_window(
                 edge, veh.road, avoid_lane, deadline, veh.lane, veh.lane_pos, avoid_from
