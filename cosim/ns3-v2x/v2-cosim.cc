@@ -452,6 +452,9 @@ private:
  *   tx_ndi1 / tx_ndi0      PSSCH transmissions with NDI 1 / 0 (SlPsschScheduling; every transmission of every node)
  *   uses                   resources (slot x subchannel) of those transmissions, overlaps counted
  *   used                   distinct resources that a transmission of this kind used
+ *   rsu_used               distinct resources used at the RSU by this kind: the RSU's own transmissions and the
+ *                          receptions whose PSCCH the RSU decoded (also corrupted ones). A local occupancy as the RSU
+ *                          perceives it (no CBR in 5G-LENA); a lower bound, as it misses undecoded PSCCH
  *   shared_uses            uses on a resource that another transmission (any kind) used in the same slot
  *   sci_rsv / rsv_unused   SCI 1-A with a reservation period > 0 (SPS), and those reservations (the same resource one
  *                          period later) at which the node did not transmit on the same first subchannel
@@ -462,7 +465,7 @@ private:
  *                          PSSCH transport blocks at receiving nodes (NrSpectrumPhy RxPsschTraceUe, after their
  *                          PSCCH was decoded), how many were corrupted, and how many lost SCI 2 (counted as corrupted)
  *   and per window: vehicles (most vehicles on the road, i.e. pool nodes in use), pssch_used / pssch_uses (all kinds),
- *   pscch_decode_fail (PSCCH decode failures, all nodes)
+ *   rsu_used (all kinds), pscch_decode_fail (PSCCH decode failures, all nodes)
  * A pair whose receiver or sender leaves the road before the message is received is not counted.
  */
 class CommRecords
@@ -491,6 +494,26 @@ public:
   SetKindOfDst (uint32_t dstL2Id, MsgKind kind)
   {
     m_kindOfDst[dstL2Id] = kind;
+  }
+
+  // the RSU's IMSI: its own PSSCH transmissions count as resources used at the RSU
+  void
+  SetRsuImsi (uint64_t imsi)
+  {
+    m_rsuImsi = imsi;
+  }
+
+  // trace NrSpectrumPhy::RxPsschTraceUe of the RSU: a PSSCH whose PSCCH the RSU decoded (also a corrupted one)
+  void
+  RxPsschAtRsu (SlRxDataPacketTraceParams p)
+  {
+    if (m_subChSize == 0)
+      {
+        return; // no PSSCH transmission seen yet (cannot happen: a reception follows a transmission)
+      }
+    uint32_t s0 = p.m_rbStart / m_subChSize;
+    uint32_t s1 = p.m_rbEnd / m_subChSize;
+    MarkRsu (Slot (p.m_frameNum, p.m_subframeNum, p.m_slotNum), s0, s1 + 1 - s0, KindIndex (p.m_dstL2Id));
   }
 
   // the number of vehicles on the road (pool nodes in use) changed to n
@@ -557,6 +580,11 @@ public:
           }
       }
     m_lastPssch[p.imsi] = {slot, s0, static_cast<uint8_t> (k)};
+    m_subChSize = p.subChannelSize;
+    if (p.imsi == m_rsuImsi)
+      {
+        MarkRsu (slot, s0, len, k);
+      }
   }
 
   // trace NrSlUeMac::SlPscchScheduling (fires after SlPsschScheduling of the same transmission): the SPS reservation
@@ -769,7 +797,7 @@ public:
       }
     os << " pssch_occupancy_mean=" << (m_psschWindow == 0 ? 0.0 : psschSum / m_psschWindow)
        << " pssch_occupancy_max=" << psschMax << " pscch_uses=" << pscchUses << " pssch_uses=" << psschUses
-       << " reservations_after_end=" << m_rsvAfterEnd;
+       << " reservations_after_end=" << m_rsvAfterEnd << " rsu_late=" << m_rsuLate;
   }
 
 private:
@@ -781,6 +809,7 @@ private:
     uint64_t txNdi0{0};
     uint64_t uses{0};
     uint64_t used{0};
+    uint64_t rsuUsed{0};
     uint64_t sharedUses{0};
     uint64_t sciRsv{0};
     uint64_t rsvUnused{0};
@@ -797,6 +826,7 @@ private:
   {
     std::array<KindCounts, kKinds> kind{}; // index = MsgKind; 0 = unknown destination
     uint64_t psschUsed{0};
+    uint64_t rsuUsed{0};
     uint64_t pscchDecodeFail{0};
     uint32_t vehMax{0};      // most vehicles on the road (nodes in use) after a change in this window
     uint32_t vehEnd{0};      // vehicles after the last change in this window
@@ -910,9 +940,62 @@ private:
     ++m_psschWindow;
   }
 
+  // a resource used at the RSU (its own transmission, or a reception whose PSCCH it decoded). Transmissions are traced
+  // a few slots ahead and receptions at the end of the slot, so a window is closed one window later
+  void
+  MarkRsu (uint64_t slot, uint32_t s0, uint32_t len, size_t kind)
+  {
+    uint64_t window = slot / m_slotsPerWindow;
+    if (window < m_rsuClosed)
+      {
+        ++m_rsuLate; // its window is already closed (not expected)
+        return;
+      }
+    auto &map = m_rsuMaps[window];
+    if (map.empty ())
+      {
+        map.assign (static_cast<size_t> (m_slotsPerWindow) * kMaxSubCh, 0);
+      }
+    uint32_t base = static_cast<uint32_t> (slot % m_slotsPerWindow) * kMaxSubCh;
+    for (uint32_t s = s0; s < std::min<uint32_t> (s0 + len, kMaxSubCh); ++s)
+      {
+        map[base + s] |= static_cast<uint8_t> (1u << kind);
+      }
+    CloseRsuWindows (window > 0 ? window - 1 : 0);
+  }
+
+  // close the RSU windows before this one
+  void
+  CloseRsuWindows (uint64_t before)
+  {
+    while (!m_rsuMaps.empty () && m_rsuMaps.begin ()->first < before)
+      {
+        auto it = m_rsuMaps.begin ();
+        WindowRow &row = Row (it->first);
+        for (uint8_t bits : it->second)
+          {
+            if (bits == 0)
+              {
+                continue;
+              }
+            ++row.rsuUsed;
+            for (size_t k = 0; k < kKinds; ++k)
+              {
+                if (bits & (1u << k))
+                  {
+                    ++row.kind[k].rsuUsed;
+                  }
+              }
+          }
+        m_rsuMaps.erase (it);
+      }
+    m_rsuClosed = std::max (m_rsuClosed, before);
+  }
+
   void
   WriteKinds (const std::string &prefix, uint64_t resources)
   {
+    CloseRsuWindows (std::numeric_limits<uint64_t>::max ());
     if (m_psschAny)
       {
         ClosePsschWindow (); // the window of the last transmission
@@ -938,12 +1021,12 @@ private:
          {static_cast<size_t> (MsgKind::Cam), "cam"},
          {0, "unknown"}}};
     std::ofstream out (prefix + "_kinds.csv");
-    out << "window_start_s,resources,vehicles,pssch_used,pssch_uses,pscch_decode_fail";
+    out << "window_start_s,resources,vehicles,pssch_used,pssch_uses,rsu_used,pscch_decode_fail";
     for (const auto &[k, name] : kinds)
       {
-        for (const char *col : {"app_msgs", "app_bytes", "tx_ndi1", "tx_ndi0", "uses", "used", "shared_uses", "sci_rsv",
-                                "rsv_unused", "sci_rsv_res", "rsv_unused_res", "rx_ndi1", "rx_ndi1_corrupt", "rx_ndi0",
-                                "rx_ndi0_corrupt", "rx_sci2_corrupt"})
+        for (const char *col : {"app_msgs", "app_bytes", "tx_ndi1", "tx_ndi0", "uses", "used", "rsu_used",
+                                "shared_uses", "sci_rsv", "rsv_unused", "sci_rsv_res", "rsv_unused_res", "rx_ndi1",
+                                "rx_ndi1_corrupt", "rx_ndi0", "rx_ndi0_corrupt", "rx_sci2_corrupt"})
           {
             out << "," << name << "_" << col;
           }
@@ -961,14 +1044,14 @@ private:
             uses += c.uses;
           }
         out << w / 10 << "." << w % 10 << "," << resources << "," << vehMax << "," << row.psschUsed << "," << uses
-            << "," << row.pscchDecodeFail;
+            << "," << row.rsuUsed << "," << row.pscchDecodeFail;
         for (const auto &[k, name] : kinds)
           {
             const KindCounts &c = row.kind[k];
             out << "," << c.appMsgs << "," << c.appBytes << "," << c.txNdi1 << "," << c.txNdi0 << "," << c.uses << ","
-                << c.used << "," << c.sharedUses << "," << c.sciRsv << "," << c.rsvUnused << "," << c.sciRsvRes << ","
-                << c.rsvUnusedRes << "," << c.rxNdi1 << "," << c.rxNdi1Corrupt << "," << c.rxNdi0 << ","
-                << c.rxNdi0Corrupt << "," << c.rxSci2Corrupt;
+                << c.used << "," << c.rsuUsed << "," << c.sharedUses << "," << c.sciRsv << "," << c.rsvUnused << ","
+                << c.sciRsvRes << "," << c.rsvUnusedRes << "," << c.rxNdi1 << "," << c.rxNdi1Corrupt << ","
+                << c.rxNdi0 << "," << c.rxNdi0Corrupt << "," << c.rxSci2Corrupt;
           }
         out << "\n";
       }
@@ -1028,6 +1111,11 @@ private:
   std::unordered_map<uint64_t, LastPssch> m_lastPssch; // imsi -> its last PSSCH transmission
   uint64_t m_lastSlot{0};
   uint64_t m_rsvAfterEnd{0};
+  uint32_t m_subChSize{0};                                    // from the PSSCH trace
+  uint64_t m_rsuImsi{std::numeric_limits<uint64_t>::max ()}; // none
+  std::map<uint64_t, std::vector<uint8_t>> m_rsuMaps;         // window -> [slot][subchannel]: bit k = kind k at the RSU
+  uint64_t m_rsuClosed{0};                                    // RSU windows before this are closed
+  uint64_t m_rsuLate{0};                                      // RSU resources whose window was already closed
 };
 
 class V2Cosim
@@ -1937,6 +2025,13 @@ main (int argc, char *argv[])
                       phy->TraceConnectWithoutContext ("SlPscchDecodeFailure",
                                                        MakeCallback (&CommRecords::PscchDecodeFailure, records.get ()));
           NS_ABORT_MSG_IF (!connected, "cannot connect to the per-kind record traces of the sidelink MAC and PHY");
+          if (i == poolSize) // the RSU: resources used at the RSU (rsu_used)
+            {
+              records->SetRsuImsi (device->GetImsi ());
+              connected = phy->TraceConnectWithoutContext ("RxPsschTraceUe",
+                                                           MakeCallback (&CommRecords::RxPsschAtRsu, records.get ()));
+              NS_ABORT_MSG_IF (!connected, "cannot connect to the RxPsschTraceUe trace of the RSU");
+            }
         }
     }
   V2Cosim cosim (pool, rsu, groupByKind, portByKind, options, records.get ());

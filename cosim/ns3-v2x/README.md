@@ -85,13 +85,14 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 | `<名前>__ns3_occupancy.csv` | 100 ms ごと（1000 slot / 2^μ の frame）に，送信が使った資源（slot × サブチャネル）の数（`used`），重なりを数えた使用の数（`uses`），全資源の数（`resources`）。PSCCH の記録（`SlPscchScheduling`）から数えるので，SCI 1-A を載せた送信だけが入る。SCI 1-A を載せない送信（初送の SCI が予告する盲目の再送など）は入らない。全部の送信は `_kinds.csv` の `pssch_used`・`pssch_uses` |
 | `<名前>__ns3_kinds.csv` | 100 ms ごと・種類（uplink・downlink・v2v・cam。どの種類の宛先でもないものは unknown）ごとに，下の列 |
 
-`_kinds.csv` の列（`<種類>_` を前に付ける。`vehicles`・`pssch_used`・`pssch_uses`・`pscch_decode_fail` は種類を分けない）:
+`_kinds.csv` の列（`<種類>_` を前に付ける。`vehicles`・`pssch_used`・`pssch_uses`・`rsu_used`・`pscch_decode_fail` は種類を分けない）:
 
 | 列 | 中身 |
 |---|---|
 | `app_msgs`・`app_bytes` | アプリがソケットに渡したパケットの数と大きさの合計 |
 | `tx_ndi1`・`tx_ndi0` | PSSCH の送信（`SlPsschScheduling`。全ノードの全送信）のうち NDI が 1（初送）・0（再送）の数 |
 | `uses`・`used` | その送信が使った資源の数（重なりを数える）と，この種類の送信が使った資源の数（重なりを数えない） |
+| `rsu_used` | 路側機で使われた資源の数（重なりを数えない）。路側機が送った PSSCH と，路側機が PSCCH を読めた受信（壊れていたものも）。路側機の位置で感じる使用率（5G-LENA に CBR は無い）で，読めなかった PSCCH は入らないので下限。種類を分けない `rsu_used` も同じ |
 | `shared_uses` | 同じ slot で別の送信（種類を問わない）も使った資源での使用の数 |
 | `sci_rsv`・`rsv_unused` | 予約周期が 0 より大きい SCI 1-A（SPS の予約）の数と，そのうち予約した時刻（1 周期後）に同じ先頭のサブチャネルで送らなかった数 |
 | `sci_rsv_res`・`rsv_unused_res` | その予約が押さえた資源の数（サブチャネルの数 ×（1 ＋ SCI が予告した再送の数））。窓は予約した時刻ではなく SCI を送った時刻（`rsv_unused_res` は予約した時刻） |
@@ -100,7 +101,7 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 | `pssch_used`・`pssch_uses` | 全種類の送信が使った資源の数（重なりを数えない・数える） |
 | `pscch_decode_fail` | 全ノードの PSCCH の読み損ないの数 |
 
-受け取る前に受け手か送り手が道路を出た組は数えない。`__ns3.txt` の要約には，種類ごとの遅延の 50・90・99 % 点（全距離）と，資源の使用率の平均と最大を足す。`_kinds.csv` を足したとき（TSK-197）に，PSSCH から数えた使用率の平均と最大（`pssch_occupancy_mean`・`pssch_occupancy_max`），PSCCH と PSSCH から数えた使用の数（`pscch_uses`・`pssch_uses`），run の終わりより後の予約の数（`reservations_after_end`）を要約の後ろに足した（前からある値と並びは変えていない）。
+受け取る前に受け手か送り手が道路を出た組は数えない。`__ns3.txt` の要約には，種類ごとの遅延の 50・90・99 % 点（全距離）と，資源の使用率の平均と最大を足す。`_kinds.csv` を足したとき（TSK-197）に，PSSCH から数えた使用率の平均と最大（`pssch_occupancy_mean`・`pssch_occupancy_max`），PSCCH と PSSCH から数えた使用の数（`pscch_uses`・`pssch_uses`），run の終わりより後の予約の数（`reservations_after_end`），窓を閉じたあとに来た路側機の資源の数（`rsu_late`。0 のはず）を要約の後ろに足した（前からある値と並びは変えていない）。
 
 ## VaN3Twin 版からの対応
 
