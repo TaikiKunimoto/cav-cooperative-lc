@@ -92,7 +92,7 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 | `app_msgs`・`app_bytes` | アプリがソケットに渡したパケットの数と大きさの合計 |
 | `tx_ndi1`・`tx_ndi0` | PSSCH の送信（`SlPsschScheduling`。全ノードの全送信）のうち NDI が 1（初送）・0（再送）の数 |
 | `uses`・`used` | その送信が使った資源の数（重なりを数える）と，この種類の送信が使った資源の数（重なりを数えない） |
-| `rsu_used` | 路側機で使われた資源の数（重なりを数えない）。路側機が送った PSSCH と，路側機が PSCCH を読めた受信（壊れていたものも）。路側機の位置で感じる使用率（5G-LENA に CBR は無い）で，読めなかった PSCCH は入らないので下限。種類を分けない `rsu_used` も同じ |
+| `rsu_used` | 路側機で使われた資源の数（重なりを数えない）。路側機が送った PSSCH と，路側機の物理層に渡った受信（PSCCH を読めたもの。壊れていたものも）。路側機の位置で感じる使用率の下限（5G-LENA に CBR は無い）: 読めなかった PSCCH に加え，すでに読めた TB の盲目の再送も 5G-LENA は物理層に渡さないので入らない（読めた送信はほぼ初送の分だけになる）。路側機が受け手でない宛先（車車間・CAM）の受信も記録に出ないので入らない。種類を分けない `rsu_used` も同じ |
 | `shared_uses` | 同じ slot で別の送信（種類を問わない）も使った資源での使用の数 |
 | `sci_rsv`・`rsv_unused` | 予約周期が 0 より大きい SCI 1-A（SPS の予約）の数と，そのうち予約した時刻（1 周期後）に同じ先頭のサブチャネルで送らなかった数 |
 | `sci_rsv_res`・`rsv_unused_res` | その予約が押さえた資源の数（サブチャネルの数 ×（1 ＋ SCI が予告した再送の数））。窓は予約した時刻ではなく SCI を送った時刻（`rsv_unused_res` は予約した時刻） |
@@ -125,3 +125,7 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 - `nr-sl-ue-mac-scheduler-fixed-mcs.patch`: スケジューラ `NrSlUeMacSchedulerFixedMcs` に属性 `AllocateWholeTb`（既定 false）を足す。
   true のとき，資源を選んだときの TB の大きさのうちバッファで埋まらなかった分（SCI-2A の 5 B を除く）を，最初に割り当てた LC に足す。
   5G-LENA の SPS は，選んだときの LC ごとの大きさを予約のあいだずっと使うので，バッファが増えても余った TB に載らず，次の回（予約周期のあと）を待つ
+  あわせて，新しい予約の候補を自分の既存の予約と照らし合わせるところ（`FilterTxOpportunities`）で，予約周期の繰り返しを slot に直す
+  `rri × 4`（numerology 2 のときだけ正しい）を `rri × 2^numerology` に直す（TSK-197）。numerology 1 では繰り返しの半分しか照らし合わせず，
+  予約周期の違う予約（例: 上り 500 ms と車車間 100 ms）が 1 台にあると自分の送信が重なって `Cannot TX while already TX.` で止まる。
+  予約周期がすべて同じなら最初の 1 回で照らし合わせが済むので，結果は変わらない（全部 100 ms の run で出力が同じことを確かめた）
