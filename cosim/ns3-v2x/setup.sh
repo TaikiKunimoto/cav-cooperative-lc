@@ -7,7 +7,8 @@
 #      nr-net-device.patch  IP として読めない受信を，止めずに捨てて数える
 #      lte-rrc-sap.patch    予約周期 250 ms の列挙値を数値に直す分岐が無いのを足す（予約周期の一覧に 250 ms を入れるため）
 #      nr-sl-ue-mac-scheduler-fixed-mcs.patch  予約した送信の TB の余りまで，送るときのバッファで埋められるようにする
-#                           （属性 AllocateWholeTb。既定は false＝5G-LENA のまま。v2-cosim.cc が true にする）
+#                           （属性 AllocateWholeTb。既定は false＝5G-LENA のまま。v2-cosim.cc が true にする）。
+#                           あわせて，自分の予約との重なりの照らし合わせで slot を numerology 2 決め打ち（rri × 4）で数えるのを直す
 #   3. v2-cosim.cc を scratch に写す
 # 使い方: bash cosim/ns3-v2x/setup.sh <CTTC の ns-3-dev> <VaN3Twin の ns-3-dev>
 # そのあと: cd <CTTC の ns-3-dev> && ./ns3 configure --build-profile=optimized --enable-examples --disable-tests \

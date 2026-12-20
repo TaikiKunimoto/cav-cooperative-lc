@@ -66,12 +66,14 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -295,6 +297,7 @@ class CosimApp : public Application
 {
 public:
   using RxCallback = std::function<void (uint32_t, MsgKind, const std::string &)>;
+  using TxCallback = std::function<void (MsgKind, uint32_t)>; // kind and size [byte] of a packet handed to the socket
 
   static TypeId
   GetTypeId ()
@@ -306,11 +309,13 @@ public:
 
   // groupByKind[k] and portByKind[k] are the groupcast address and UDP port of MsgKind k (index 0 unused)
   void
-  Setup (const std::vector<Ipv4Address> &groupByKind, const std::vector<uint16_t> &portByKind, RxCallback onRx)
+  Setup (const std::vector<Ipv4Address> &groupByKind, const std::vector<uint16_t> &portByKind, RxCallback onRx,
+         TxCallback onTx = nullptr)
   {
     m_groupByKind = groupByKind;
     m_portByKind = portByKind;
     m_onRx = std::move (onRx);
+    m_onTx = std::move (onTx);
   }
 
   void
@@ -341,6 +346,10 @@ public:
     Ptr<Packet> packet = Create<Packet> (payload.data (), static_cast<uint32_t> (payload.size ()));
     size_t k = static_cast<size_t> (kind);
     m_sockets.front ()->SendTo (packet, 0, InetSocketAddress (m_groupByKind.at (k), m_portByKind.at (k)));
+    if (m_onTx)
+      {
+        m_onTx (kind, static_cast<uint32_t> (payload.size ()));
+      }
   }
 
   void
@@ -418,6 +427,7 @@ private:
   std::vector<Ipv4Address> m_groupByKind;
   std::vector<uint16_t> m_portByKind;
   RxCallback m_onRx;
+  TxCallback m_onTx; // records only (may be empty)
   std::string m_station;
   Time m_camPeriod;
   uint32_t m_camSize{0};
@@ -434,7 +444,28 @@ private:
  *   message is handed to the socket. Uplink: the RSU; downlink and v2v: every vehicle on the road (v2v: but the sender)
  * - <prefix>_latency.csv: per message kind and distance bin, the latency histogram of those receptions (1 ms bins)
  * - <prefix>_occupancy.csv: per 100 ms (1000 slots / 2^numerology frames), the sidelink resources (slot x subchannel)
- *   that some transmission used (initial transmissions and retransmissions of all nodes), out of all of them
+ *   that some transmission used, out of all of them. Counted from the PSCCH trace (SlPscchScheduling), which fires
+ *   only for the transmissions that carry SCI 1-A; a transmission without it (e.g. a blind retransmission that the
+ *   SCI of the first transmission indicates) is not counted. _kinds.csv counts every PSSCH transmission
+ * - <prefix>_kinds.csv: per 100 ms and message kind (uplink, downlink, v2v, cam; unknown = a destination of no kind):
+ *   app_msgs / app_bytes   packets the applications handed to their sockets and their size
+ *   tx_ndi1 / tx_ndi0      PSSCH transmissions with NDI 1 / 0 (SlPsschScheduling; every transmission of every node)
+ *   uses                   resources (slot x subchannel) of those transmissions, overlaps counted
+ *   used                   distinct resources that a transmission of this kind used
+ *   rsu_used               distinct resources used at the RSU by this kind: the RSU's own transmissions and the
+ *                          receptions whose PSCCH the RSU decoded (also corrupted ones). A local occupancy as the RSU
+ *                          perceives it (no CBR in 5G-LENA); a lower bound, as it misses undecoded PSCCH
+ *   shared_uses            uses on a resource that another transmission (any kind) used in the same slot
+ *   sci_rsv / rsv_unused   SCI 1-A with a reservation period > 0 (SPS), and those reservations (the same resource one
+ *                          period later) at which the node did not transmit on the same first subchannel
+ *   sci_rsv_res / rsv_unused_res
+ *                          the resources of those reservations: subchannels x (1 + the retransmissions the SCI
+ *                          indicates)
+ *   rx_ndi1 / rx_ndi0 (+ _corrupt), rx_sci2_corrupt
+ *                          PSSCH transport blocks at receiving nodes (NrSpectrumPhy RxPsschTraceUe, after their
+ *                          PSCCH was decoded), how many were corrupted, and how many lost SCI 2 (counted as corrupted)
+ *   and per window: vehicles (most vehicles on the road, i.e. pool nodes in use), pssch_used / pssch_uses (all kinds),
+ *   rsu_used (all kinds), pscch_decode_fail (PSCCH decode failures, all nodes)
  * A pair whose receiver or sender leaves the road before the message is received is not counted.
  */
 class CommRecords
@@ -444,14 +475,170 @@ public:
   static constexpr size_t kBins = 41; // 0-50 m, ..., 1950-2000 m, 2000 m and more
   static constexpr size_t kKinds = static_cast<size_t> (MsgKind::Cam) + 1; // index = MsgKind (0 and Cam unused)
 
+  static constexpr uint32_t kMaxSubCh = 64; // bitmap width of the per-kind records
+
   CommRecords (uint32_t maxLatencyMs, uint16_t numerology)
       : m_maxMs (maxLatencyMs),
         m_slotsPerWindow (100u << numerology),
         m_slotsPerSubframe (1u << numerology),
         m_sent (kKinds * kBins, 0),
         m_received (kKinds * kBins, 0),
-        m_latency (kKinds * kBins * (maxLatencyMs + 1), 0)
+        m_latency (kKinds * kBins * (maxLatencyMs + 1), 0),
+        m_resCount (static_cast<size_t> (100u << numerology) * kMaxSubCh, 0),
+        m_resKinds (static_cast<size_t> (100u << numerology) * kMaxSubCh, 0)
   {
+  }
+
+  // the destination L2 id of a kind's bearer (bearerMode perKindDest); other ids count as kind "unknown"
+  void
+  SetKindOfDst (uint32_t dstL2Id, MsgKind kind)
+  {
+    m_kindOfDst[dstL2Id] = kind;
+  }
+
+  // the RSU's IMSI: its own PSSCH transmissions count as resources used at the RSU
+  void
+  SetRsuImsi (uint64_t imsi)
+  {
+    m_rsuImsi = imsi;
+  }
+
+  // trace NrSpectrumPhy::RxPsschTraceUe of the RSU: a PSSCH whose PSCCH the RSU decoded (also a corrupted one)
+  void
+  RxPsschAtRsu (SlRxDataPacketTraceParams p)
+  {
+    if (m_subChSize == 0)
+      {
+        return; // no PSSCH transmission seen yet (cannot happen: a reception follows a transmission)
+      }
+    uint32_t s0 = p.m_rbStart / m_subChSize;
+    uint32_t s1 = p.m_rbEnd / m_subChSize;
+    MarkRsu (Slot (p.m_frameNum, p.m_subframeNum, p.m_slotNum), s0, s1 + 1 - s0, KindIndex (p.m_dstL2Id));
+  }
+
+  // the number of vehicles on the road (pool nodes in use) changed to n
+  void
+  Vehicles (uint32_t n)
+  {
+    WindowRow &row = Row (static_cast<uint64_t> (Simulator::Now ().GetMilliSeconds () / 100));
+    row.vehMax = row.vehChanged ? std::max (row.vehMax, n) : n;
+    row.vehEnd = n;
+    row.vehChanged = true;
+  }
+
+  // an application handed a packet of this kind (v2's message or a background CAM) to its socket
+  void
+  AppTx (MsgKind kind, uint32_t bytes)
+  {
+    uint64_t window = static_cast<uint64_t> (Simulator::Now ().GetMilliSeconds () / 100);
+    KindCounts &c = Row (window).kind[static_cast<size_t> (kind)];
+    ++c.appMsgs;
+    c.appBytes += bytes;
+  }
+
+  // trace NrSlUeMac::SlPsschScheduling: every PSSCH transmission of a node (also those without SCI 1-A)
+  void
+  PsschScheduled (SlPsschUeMacStatParameters p)
+  {
+    uint64_t slot = Slot (p.frameNum, p.subframeNum, p.slotNum);
+    Advance (slot);
+    NS_ABORT_MSG_IF (p.subChannelSize == 0, "PSSCH trace without a subchannel size");
+    uint32_t s0 = p.rbStart / p.subChannelSize;
+    uint32_t len = p.rbLength / p.subChannelSize;
+    NS_ABORT_MSG_IF (s0 + len > kMaxSubCh,
+                     "PSSCH on subchannels up to " << s0 + len << " (records hold " << kMaxSubCh << ")");
+    size_t k = KindIndex (p.dstL2Id);
+    KindCounts &c = Row (slot / m_slotsPerWindow).kind[k];
+    if (p.ndi)
+      {
+        ++c.txNdi1;
+      }
+    else
+      {
+        ++c.txNdi0;
+      }
+    c.uses += len;
+    uint32_t base = static_cast<uint32_t> (slot % m_slotsPerWindow) * kMaxSubCh;
+    for (uint32_t s = s0; s < s0 + len; ++s)
+      {
+        if (m_resCount[base + s] < 255)
+          {
+            ++m_resCount[base + s];
+          }
+        m_resKinds[base + s] |= static_cast<uint8_t> (1u << k);
+      }
+    m_psschTx.push_back ({static_cast<uint8_t> (k), base, static_cast<uint8_t> (s0), static_cast<uint8_t> (len)});
+    m_psschAny = true;
+    // a reservation that this node announced one period earlier for this resource is used
+    auto range = m_reservations.equal_range (slot);
+    for (auto it = range.first; it != range.second; ++it)
+      {
+        if (it->second.imsi == p.imsi && it->second.subChStart == s0)
+          {
+            m_reservations.erase (it);
+            break;
+          }
+      }
+    m_lastPssch[p.imsi] = {slot, s0, static_cast<uint8_t> (k)};
+    m_subChSize = p.subChannelSize;
+    if (p.imsi == m_rsuImsi)
+      {
+        MarkRsu (slot, s0, len, k);
+      }
+  }
+
+  // trace NrSlUeMac::SlPscchScheduling (fires after SlPsschScheduling of the same transmission): the SPS reservation
+  // that the SCI 1-A announces, i.e. the same resource one reservation period later
+  void
+  PscchReserved (SlPscchUeMacStatParameters p)
+  {
+    uint64_t slot = Slot (p.frameNum, p.subframeNum, p.slotNum);
+    Advance (slot);
+    if (p.slResourceReservePeriod == 0)
+      {
+        return; // dynamic grant: nothing reserved
+      }
+    size_t k = 0;
+    auto last = m_lastPssch.find (p.imsi);
+    if (last != m_lastPssch.end () && last->second.slot == slot && last->second.subChStart == p.slPsschSubChStart)
+      {
+        k = last->second.kind;
+      }
+    // the SCI reserves its transmission and the retransmissions it indicates (gap 255: none), one period later
+    uint32_t slots = 1 + (p.gapReTx1 != std::numeric_limits<uint8_t>::max () ? 1 : 0) +
+                     (p.gapReTx2 != std::numeric_limits<uint8_t>::max () ? 1 : 0);
+    uint32_t res = slots * p.slPsschSubChLength;
+    KindCounts &c = Row (slot / m_slotsPerWindow).kind[k];
+    ++c.sciRsv;
+    c.sciRsvRes += res;
+    m_reservations.emplace (slot + static_cast<uint64_t> (p.slResourceReservePeriod) * m_slotsPerSubframe,
+                            Reservation{p.imsi, p.slPsschSubChStart, static_cast<uint8_t> (k), res});
+  }
+
+  // trace NrSpectrumPhy::RxPsschTraceUe: a PSSCH transport block at a receiving node whose PSCCH was decoded
+  void
+  RxPssch (SlRxDataPacketTraceParams p)
+  {
+    uint64_t slot = Slot (p.m_frameNum, p.m_subframeNum, p.m_slotNum);
+    KindCounts &c = Row (slot / m_slotsPerWindow).kind[KindIndex (p.m_dstL2Id)];
+    if (p.m_ndi)
+      {
+        ++c.rxNdi1;
+        c.rxNdi1Corrupt += p.m_corrupt ? 1 : 0;
+      }
+    else
+      {
+        ++c.rxNdi0;
+        c.rxNdi0Corrupt += p.m_corrupt ? 1 : 0;
+      }
+    c.rxSci2Corrupt += p.m_sci2Corrupted ? 1 : 0;
+  }
+
+  // trace NrSpectrumPhy::SlPscchDecodeFailure (a counter)
+  void
+  PscchDecodeFailure (uint64_t oldValue, uint64_t newValue)
+  {
+    Row (static_cast<uint64_t> (Simulator::Now ().GetMilliSeconds () / 100)).pscchDecodeFail += newValue - oldValue;
   }
 
   static uint8_t
@@ -553,6 +740,7 @@ public:
         occupancy << w / 10 << "." << w % 10 << "," << m_windows[w].first << "," << m_windows[w].second << ","
                   << resources << "\n";
       }
+    WriteKinds (prefix, resources);
   }
 
   // latency percentiles [ms] per kind (all distances) and the mean / max occupancy, for the run summary
@@ -585,13 +773,288 @@ public:
         max = std::max (max, share);
       }
     os << " occupancy_mean=" << (m_windows.empty () ? 0.0 : sum / m_windows.size ()) << " occupancy_max=" << max;
+    // the same from every PSSCH transmission (_kinds.csv), and the uses counted by both traces
+    double psschSum = 0.0;
+    double psschMax = 0.0;
+    uint64_t pscchUses = 0;
+    uint64_t psschUses = 0;
+    for (const auto &w : m_windows)
+      {
+        pscchUses += w.second;
+      }
+    for (uint64_t w = 0; w < m_psschWindow && w < m_rows.size (); ++w)
+      {
+        double share = resources > 0 ? static_cast<double> (m_rows[w].psschUsed) / resources : 0.0;
+        psschSum += share;
+        psschMax = std::max (psschMax, share);
+      }
+    for (const auto &row : m_rows)
+      {
+        for (const auto &c : row.kind)
+          {
+            psschUses += c.uses;
+          }
+      }
+    os << " pssch_occupancy_mean=" << (m_psschWindow == 0 ? 0.0 : psschSum / m_psschWindow)
+       << " pssch_occupancy_max=" << psschMax << " pscch_uses=" << pscchUses << " pssch_uses=" << psschUses
+       << " reservations_after_end=" << m_rsvAfterEnd << " rsu_late=" << m_rsuLate;
   }
 
 private:
+  struct KindCounts
+  {
+    uint64_t appMsgs{0};
+    uint64_t appBytes{0};
+    uint64_t txNdi1{0};
+    uint64_t txNdi0{0};
+    uint64_t uses{0};
+    uint64_t used{0};
+    uint64_t rsuUsed{0};
+    uint64_t sharedUses{0};
+    uint64_t sciRsv{0};
+    uint64_t rsvUnused{0};
+    uint64_t sciRsvRes{0};
+    uint64_t rsvUnusedRes{0};
+    uint64_t rxNdi1{0};
+    uint64_t rxNdi1Corrupt{0};
+    uint64_t rxNdi0{0};
+    uint64_t rxNdi0Corrupt{0};
+    uint64_t rxSci2Corrupt{0};
+  };
+
+  struct WindowRow
+  {
+    std::array<KindCounts, kKinds> kind{}; // index = MsgKind; 0 = unknown destination
+    uint64_t psschUsed{0};
+    uint64_t rsuUsed{0};
+    uint64_t pscchDecodeFail{0};
+    uint32_t vehMax{0};      // most vehicles on the road (nodes in use) after a change in this window
+    uint32_t vehEnd{0};      // vehicles after the last change in this window
+    bool vehChanged{false};  // a vehicle entered or left in this window
+  };
+
+  struct Reservation
+  {
+    uint64_t imsi;
+    uint32_t subChStart;
+    uint8_t kind;
+    uint32_t res; // resources (slot x subchannel) the SCI reserved one period later
+  };
+
+  struct LastPssch
+  {
+    uint64_t slot;
+    uint32_t subChStart;
+    uint8_t kind;
+  };
+
+  struct PsschTx
+  {
+    uint8_t kind;
+    uint32_t base;
+    uint8_t s0;
+    uint8_t len;
+  };
+
   static size_t
   Index (MsgKind kind, uint8_t bin)
   {
     return static_cast<size_t> (kind) * kBins + bin;
+  }
+
+  uint64_t
+  Slot (uint32_t frame, uint32_t subframe, uint32_t slot) const
+  {
+    return (static_cast<uint64_t> (frame) * 10 + subframe) * m_slotsPerSubframe + slot;
+  }
+
+  size_t
+  KindIndex (uint32_t dstL2Id) const
+  {
+    auto it = m_kindOfDst.find (dstL2Id);
+    return it == m_kindOfDst.end () ? 0 : static_cast<size_t> (it->second);
+  }
+
+  WindowRow &
+  Row (uint64_t window)
+  {
+    if (window >= m_rows.size ())
+      {
+        m_rows.resize (window + 1);
+      }
+    return m_rows[window];
+  }
+
+  // before a transmission at this slot: reservations due earlier were not used, and finished windows are closed
+  void
+  Advance (uint64_t slot)
+  {
+    m_lastSlot = std::max (m_lastSlot, slot);
+    while (!m_reservations.empty () && m_reservations.begin ()->first < slot)
+      {
+        auto it = m_reservations.begin ();
+        KindCounts &c = Row (it->first / m_slotsPerWindow).kind[it->second.kind];
+        ++c.rsvUnused;
+        c.rsvUnusedRes += it->second.res;
+        m_reservations.erase (it);
+      }
+    uint64_t window = slot / m_slotsPerWindow;
+    while (m_psschWindow < window)
+      {
+        ClosePsschWindow ();
+      }
+  }
+
+  void
+  ClosePsschWindow ()
+  {
+    WindowRow &row = Row (m_psschWindow);
+    for (size_t i = 0; i < m_resCount.size (); ++i)
+      {
+        if (m_resCount[i] == 0)
+          {
+            continue;
+          }
+        ++row.psschUsed;
+        for (size_t k = 0; k < kKinds; ++k)
+          {
+            if (m_resKinds[i] & (1u << k))
+              {
+                ++row.kind[k].used;
+              }
+          }
+      }
+    for (const auto &tx : m_psschTx)
+      {
+        for (uint32_t s = tx.s0; s < static_cast<uint32_t> (tx.s0) + tx.len; ++s)
+          {
+            if (m_resCount[tx.base + s] > 1)
+              {
+                ++row.kind[tx.kind].sharedUses;
+              }
+          }
+      }
+    std::fill (m_resCount.begin (), m_resCount.end (), 0);
+    std::fill (m_resKinds.begin (), m_resKinds.end (), 0);
+    m_psschTx.clear ();
+    ++m_psschWindow;
+  }
+
+  // a resource used at the RSU (its own transmission, or a reception whose PSCCH it decoded). Transmissions are traced
+  // a few slots ahead and receptions at the end of the slot, so a window is closed one window later
+  void
+  MarkRsu (uint64_t slot, uint32_t s0, uint32_t len, size_t kind)
+  {
+    uint64_t window = slot / m_slotsPerWindow;
+    if (window < m_rsuClosed)
+      {
+        ++m_rsuLate; // its window is already closed (not expected)
+        return;
+      }
+    auto &map = m_rsuMaps[window];
+    if (map.empty ())
+      {
+        map.assign (static_cast<size_t> (m_slotsPerWindow) * kMaxSubCh, 0);
+      }
+    uint32_t base = static_cast<uint32_t> (slot % m_slotsPerWindow) * kMaxSubCh;
+    for (uint32_t s = s0; s < std::min<uint32_t> (s0 + len, kMaxSubCh); ++s)
+      {
+        map[base + s] |= static_cast<uint8_t> (1u << kind);
+      }
+    CloseRsuWindows (window > 0 ? window - 1 : 0);
+  }
+
+  // close the RSU windows before this one
+  void
+  CloseRsuWindows (uint64_t before)
+  {
+    while (!m_rsuMaps.empty () && m_rsuMaps.begin ()->first < before)
+      {
+        auto it = m_rsuMaps.begin ();
+        WindowRow &row = Row (it->first);
+        for (uint8_t bits : it->second)
+          {
+            if (bits == 0)
+              {
+                continue;
+              }
+            ++row.rsuUsed;
+            for (size_t k = 0; k < kKinds; ++k)
+              {
+                if (bits & (1u << k))
+                  {
+                    ++row.kind[k].rsuUsed;
+                  }
+              }
+          }
+        m_rsuMaps.erase (it);
+      }
+    m_rsuClosed = std::max (m_rsuClosed, before);
+  }
+
+  void
+  WriteKinds (const std::string &prefix, uint64_t resources)
+  {
+    CloseRsuWindows (std::numeric_limits<uint64_t>::max ());
+    if (m_psschAny)
+      {
+        ClosePsschWindow (); // the window of the last transmission
+      }
+    for (const auto &[slot, r] : m_reservations)
+      {
+        if (slot <= m_lastSlot)
+          {
+            KindCounts &c = Row (slot / m_slotsPerWindow).kind[r.kind];
+            ++c.rsvUnused;
+            c.rsvUnusedRes += r.res;
+          }
+        else
+          {
+            ++m_rsvAfterEnd; // due after the last transmission of the run
+          }
+      }
+    m_reservations.clear ();
+    const std::array<std::pair<size_t, const char *>, kKinds> kinds = {
+        {{static_cast<size_t> (MsgKind::Uplink), "uplink"},
+         {static_cast<size_t> (MsgKind::Downlink), "downlink"},
+         {static_cast<size_t> (MsgKind::V2v), "v2v"},
+         {static_cast<size_t> (MsgKind::Cam), "cam"},
+         {0, "unknown"}}};
+    std::ofstream out (prefix + "_kinds.csv");
+    out << "window_start_s,resources,vehicles,pssch_used,pssch_uses,rsu_used,pscch_decode_fail";
+    for (const auto &[k, name] : kinds)
+      {
+        for (const char *col : {"app_msgs", "app_bytes", "tx_ndi1", "tx_ndi0", "uses", "used", "rsu_used",
+                                "shared_uses", "sci_rsv", "rsv_unused", "sci_rsv_res", "rsv_unused_res", "rx_ndi1",
+                                "rx_ndi1_corrupt", "rx_ndi0", "rx_ndi0_corrupt", "rx_sci2_corrupt"})
+          {
+            out << "," << name << "_" << col;
+          }
+      }
+    out << "\n";
+    uint32_t vehicles = 0; // on the road at the start of the window
+    for (size_t w = 0; w < m_rows.size (); ++w)
+      {
+        const WindowRow &row = m_rows[w];
+        uint32_t vehMax = row.vehChanged ? std::max (vehicles, row.vehMax) : vehicles;
+        vehicles = row.vehChanged ? row.vehEnd : vehicles;
+        uint64_t uses = 0;
+        for (const auto &c : row.kind)
+          {
+            uses += c.uses;
+          }
+        out << w / 10 << "." << w % 10 << "," << resources << "," << vehMax << "," << row.psschUsed << "," << uses
+            << "," << row.rsuUsed << "," << row.pscchDecodeFail;
+        for (const auto &[k, name] : kinds)
+          {
+            const KindCounts &c = row.kind[k];
+            out << "," << c.appMsgs << "," << c.appBytes << "," << c.txNdi1 << "," << c.txNdi0 << "," << c.uses << ","
+                << c.used << "," << c.rsuUsed << "," << c.sharedUses << "," << c.sciRsv << "," << c.rsvUnused << ","
+                << c.sciRsvRes << "," << c.rsvUnusedRes << "," << c.rxNdi1 << "," << c.rxNdi1Corrupt << ","
+                << c.rxNdi0 << "," << c.rxNdi0Corrupt << "," << c.rxSci2Corrupt;
+          }
+        out << "\n";
+      }
   }
 
   static std::string
@@ -636,6 +1099,23 @@ private:
   uint32_t m_usedCount{0};
   uint32_t m_uses{0};
   std::vector<std::pair<uint32_t, uint32_t>> m_windows; // (used resources, uses) per window
+  // per-kind records (_kinds.csv)
+  std::map<uint32_t, MsgKind> m_kindOfDst;
+  std::vector<WindowRow> m_rows;      // [window]
+  std::vector<uint8_t> m_resCount;    // [slot in the PSSCH window][subchannel]: transmissions (saturating)
+  std::vector<uint8_t> m_resKinds;    // same: bit k = a transmission of kind k
+  std::vector<PsschTx> m_psschTx;     // the transmissions of the PSSCH window
+  uint64_t m_psschWindow{0};
+  bool m_psschAny{false};
+  std::multimap<uint64_t, Reservation> m_reservations; // due slot -> announced reservation
+  std::unordered_map<uint64_t, LastPssch> m_lastPssch; // imsi -> its last PSSCH transmission
+  uint64_t m_lastSlot{0};
+  uint64_t m_rsvAfterEnd{0};
+  uint32_t m_subChSize{0};                                    // from the PSSCH trace
+  uint64_t m_rsuImsi{std::numeric_limits<uint64_t>::max ()}; // none
+  std::map<uint64_t, std::vector<uint8_t>> m_rsuMaps;         // window -> [slot][subchannel]: bit k = kind k at the RSU
+  uint64_t m_rsuClosed{0};                                    // RSU windows before this are closed
+  uint64_t m_rsuLate{0};                                      // RSU resources whose window was already closed
 };
 
 class V2Cosim
@@ -659,10 +1139,15 @@ public:
         m_records (records)
   {
     auto onRx = [this] (uint32_t msgId, MsgKind kind, const std::string &receiver) { OnRx (msgId, kind, receiver); };
+    CosimApp::TxCallback onTx = nullptr;
+    if (m_records != nullptr)
+      {
+        onTx = [this] (MsgKind kind, uint32_t bytes) { m_records->AppTx (kind, bytes); };
+      }
     for (uint32_t i = 0; i < pool.GetN (); ++i)
       {
         Ptr<CosimApp> app = CreateObject<CosimApp> ();
-        app->Setup (groupByKind, portByKind, onRx);
+        app->Setup (groupByKind, portByKind, onRx, onTx);
         pool.Get (i)->AddApplication (app);
         app->SetStartTime (Seconds (0.0));
         m_apps.push_back (app);
@@ -673,7 +1158,7 @@ public:
         m_free.push_back (i - 1); // hand out node 0 first
       }
     m_rsuApp = CreateObject<CosimApp> ();
-    m_rsuApp->Setup (groupByKind, portByKind, onRx);
+    m_rsuApp->Setup (groupByKind, portByKind, onRx, onTx);
     m_rsuApp->SetStation (kRsuId);
     rsu->AddApplication (m_rsuApp);
     m_rsuApp->SetStartTime (Seconds (0.0));
@@ -711,6 +1196,10 @@ public:
             NanoSeconds (static_cast<int64_t> (m_phaseRng->GetValue (0.0, m_options.phasePeriod.GetNanoSeconds ())));
       }
     m_maxInUse = std::max<uint32_t> (m_maxInUse, static_cast<uint32_t> (m_apps.size () - m_free.size ()));
+    if (m_records != nullptr)
+      {
+        m_records->Vehicles (static_cast<uint32_t> (m_apps.size () - m_free.size ()));
+      }
     return app->GetNode ();
   }
 
@@ -730,6 +1219,10 @@ public:
     m_index.erase (it);
     m_phase.erase (vehicleId);
     ForgetPairsOf (vehicleId);
+    if (m_records != nullptr)
+      {
+        m_records->Vehicles (static_cast<uint32_t> (m_apps.size () - m_free.size ()));
+      }
   }
 
   // "R s": receptions since the previous block, before the TraCI step that brings SUMO to step s
@@ -1435,6 +1928,7 @@ main (int argc, char *argv[])
     }
   // transmit bearers: one logical channel per entry; receive bearers: one per destination and receiving device
   std::map<uint32_t, std::set<uint32_t>> receiversByDst; // dstL2Id -> indices in allSlUesNetDevices
+  std::map<uint32_t, MsgKind> kindOfDst;                 // records: in perKindDest each kind has its own destination
   for (const auto &b : bearers)
     {
       size_t k = static_cast<size_t> (b.kind);
@@ -1442,6 +1936,10 @@ main (int argc, char *argv[])
       SidelinkInfo slInfo;
       slInfo.m_castType = SidelinkInfo::CastType::Groupcast;
       slInfo.m_dstL2Id = baseDstL2Id + (group.Get () - baseGroup);
+      if (mode == BearerMode::PerKindDest)
+        {
+          kindOfDst[slInfo.m_dstL2Id] = b.kind;
+        }
       slInfo.m_dynamic = dynamicByKind[k];
       slInfo.m_rri = MilliSeconds (rriByKind[k]);
       slInfo.m_priority = 1;
@@ -1504,6 +2002,10 @@ main (int argc, char *argv[])
   if (!recordsPrefix.empty ())
     {
       records = std::make_unique<CommRecords> (static_cast<uint32_t> (maxLatencyMs), numerologyBwpSl);
+      for (const auto &[dstL2Id, kind] : kindOfDst)
+        {
+          records->SetKindOfDst (dstL2Id, kind);
+        }
       for (uint32_t i = 0; i < allSlUesNetDevices.GetN (); ++i)
         {
           bool connected = DynamicCast<NrUeNetDevice> (allSlUesNetDevices.Get (i))
@@ -1511,6 +2013,25 @@ main (int argc, char *argv[])
                                ->TraceConnectWithoutContext ("SlPscchScheduling",
                                                              MakeCallback (&CommRecords::Scheduled, records.get ()));
           NS_ABORT_MSG_IF (!connected, "cannot connect to the SlPscchScheduling trace of the sidelink MAC");
+          // per-kind records (_kinds.csv): every PSSCH transmission, SPS reservations, and receptions at the PHY
+          Ptr<NrUeNetDevice> device = DynamicCast<NrUeNetDevice> (allSlUesNetDevices.Get (i));
+          Ptr<NrSpectrumPhy> phy = device->GetPhy (0)->GetSpectrumPhy ();
+          connected = device->GetMac (0)->TraceConnectWithoutContext (
+                          "SlPsschScheduling", MakeCallback (&CommRecords::PsschScheduled, records.get ())) &&
+                      device->GetMac (0)->TraceConnectWithoutContext (
+                          "SlPscchScheduling", MakeCallback (&CommRecords::PscchReserved, records.get ())) &&
+                      phy->TraceConnectWithoutContext ("RxPsschTraceUe",
+                                                       MakeCallback (&CommRecords::RxPssch, records.get ())) &&
+                      phy->TraceConnectWithoutContext ("SlPscchDecodeFailure",
+                                                       MakeCallback (&CommRecords::PscchDecodeFailure, records.get ()));
+          NS_ABORT_MSG_IF (!connected, "cannot connect to the per-kind record traces of the sidelink MAC and PHY");
+          if (i == poolSize) // the RSU: resources used at the RSU (rsu_used)
+            {
+              records->SetRsuImsi (device->GetImsi ());
+              connected = phy->TraceConnectWithoutContext ("RxPsschTraceUe",
+                                                           MakeCallback (&CommRecords::RxPsschAtRsu, records.get ()));
+              NS_ABORT_MSG_IF (!connected, "cannot connect to the RxPsschTraceUe trace of the RSU");
+            }
         }
     }
   V2Cosim cosim (pool, rsu, groupByKind, portByKind, options, records.get ());

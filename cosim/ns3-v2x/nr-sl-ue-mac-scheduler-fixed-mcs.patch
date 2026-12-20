@@ -1,5 +1,5 @@
 diff --git a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc b/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
-index 370b289..538259a 100644
+index 370b289..904edca 100644
 --- a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
 +++ b/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.cc
 @@ -54,6 +54,14 @@ NrSlUeMacSchedulerFixedMcs::GetTypeId(void)
@@ -29,6 +29,18 @@ index 370b289..538259a 100644
  
      return dstIdSelected;
  }
+@@ -1494,8 +1507,9 @@ NrSlUeMacSchedulerFixedMcs::FilterTxOpportunities(const SfnSf& sfn,
+                     bool foundOverlap = false;
+                     for (uint16_t i = 0; i <= cResel; i++)
+                     {
+-                        SfnSf candidateSfn =
+-                            itTxOppr->sfn.GetFutureSfnSf(i * rri.GetMilliSeconds() * 4);
++                        // slots per ms = 2^numerology (the original "* 4" holds only for numerology 2)
++                        SfnSf candidateSfn = itTxOppr->sfn.GetFutureSfnSf(
++                            i * rri.GetMilliSeconds() * (1u << itTxOppr->sfn.GetNumerology()));
+                         if (itGrantAlloc->sfn < candidateSfn)
+                         {
+                             break;
 diff --git a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.h b/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
 index 980a923..4ed5398 100644
 --- a/contrib/nr/model/nr-sl-ue-mac-scheduler-fixed-mcs.h
