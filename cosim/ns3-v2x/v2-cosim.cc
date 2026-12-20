@@ -73,6 +73,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -454,10 +455,14 @@ private:
  *   shared_uses            uses on a resource that another transmission (any kind) used in the same slot
  *   sci_rsv / rsv_unused   SCI 1-A with a reservation period > 0 (SPS), and those reservations (the same resource one
  *                          period later) at which the node did not transmit on the same first subchannel
+ *   sci_rsv_res / rsv_unused_res
+ *                          the resources of those reservations: subchannels x (1 + the retransmissions the SCI
+ *                          indicates)
  *   rx_ndi1 / rx_ndi0 (+ _corrupt), rx_sci2_corrupt
  *                          PSSCH transport blocks at receiving nodes (NrSpectrumPhy RxPsschTraceUe, after their
  *                          PSCCH was decoded), how many were corrupted, and how many lost SCI 2 (counted as corrupted)
- *   and per window: pssch_used / pssch_uses (all kinds), pscch_decode_fail (PSCCH decode failures, all nodes)
+ *   and per window: vehicles (most vehicles on the road, i.e. pool nodes in use), pssch_used / pssch_uses (all kinds),
+ *   pscch_decode_fail (PSCCH decode failures, all nodes)
  * A pair whose receiver or sender leaves the road before the message is received is not counted.
  */
 class CommRecords
@@ -486,6 +491,16 @@ public:
   SetKindOfDst (uint32_t dstL2Id, MsgKind kind)
   {
     m_kindOfDst[dstL2Id] = kind;
+  }
+
+  // the number of vehicles on the road (pool nodes in use) changed to n
+  void
+  Vehicles (uint32_t n)
+  {
+    WindowRow &row = Row (static_cast<uint64_t> (Simulator::Now ().GetMilliSeconds () / 100));
+    row.vehMax = row.vehChanged ? std::max (row.vehMax, n) : n;
+    row.vehEnd = n;
+    row.vehChanged = true;
   }
 
   // an application handed a packet of this kind (v2's message or a background CAM) to its socket
@@ -561,9 +576,15 @@ public:
       {
         k = last->second.kind;
       }
-    ++Row (slot / m_slotsPerWindow).kind[k].sciRsv;
+    // the SCI reserves its transmission and the retransmissions it indicates (gap 255: none), one period later
+    uint32_t slots = 1 + (p.gapReTx1 != std::numeric_limits<uint8_t>::max () ? 1 : 0) +
+                     (p.gapReTx2 != std::numeric_limits<uint8_t>::max () ? 1 : 0);
+    uint32_t res = slots * p.slPsschSubChLength;
+    KindCounts &c = Row (slot / m_slotsPerWindow).kind[k];
+    ++c.sciRsv;
+    c.sciRsvRes += res;
     m_reservations.emplace (slot + static_cast<uint64_t> (p.slResourceReservePeriod) * m_slotsPerSubframe,
-                            Reservation{p.imsi, p.slPsschSubChStart, static_cast<uint8_t> (k)});
+                            Reservation{p.imsi, p.slPsschSubChStart, static_cast<uint8_t> (k), res});
   }
 
   // trace NrSpectrumPhy::RxPsschTraceUe: a PSSCH transport block at a receiving node whose PSCCH was decoded
@@ -763,6 +784,8 @@ private:
     uint64_t sharedUses{0};
     uint64_t sciRsv{0};
     uint64_t rsvUnused{0};
+    uint64_t sciRsvRes{0};
+    uint64_t rsvUnusedRes{0};
     uint64_t rxNdi1{0};
     uint64_t rxNdi1Corrupt{0};
     uint64_t rxNdi0{0};
@@ -775,6 +798,9 @@ private:
     std::array<KindCounts, kKinds> kind{}; // index = MsgKind; 0 = unknown destination
     uint64_t psschUsed{0};
     uint64_t pscchDecodeFail{0};
+    uint32_t vehMax{0};      // most vehicles on the road (nodes in use) after a change in this window
+    uint32_t vehEnd{0};      // vehicles after the last change in this window
+    bool vehChanged{false};  // a vehicle entered or left in this window
   };
 
   struct Reservation
@@ -782,6 +808,7 @@ private:
     uint64_t imsi;
     uint32_t subChStart;
     uint8_t kind;
+    uint32_t res; // resources (slot x subchannel) the SCI reserved one period later
   };
 
   struct LastPssch
@@ -836,7 +863,9 @@ private:
     while (!m_reservations.empty () && m_reservations.begin ()->first < slot)
       {
         auto it = m_reservations.begin ();
-        ++Row (it->first / m_slotsPerWindow).kind[it->second.kind].rsvUnused;
+        KindCounts &c = Row (it->first / m_slotsPerWindow).kind[it->second.kind];
+        ++c.rsvUnused;
+        c.rsvUnusedRes += it->second.res;
         m_reservations.erase (it);
       }
     uint64_t window = slot / m_slotsPerWindow;
@@ -892,7 +921,9 @@ private:
       {
         if (slot <= m_lastSlot)
           {
-            ++Row (slot / m_slotsPerWindow).kind[r.kind].rsvUnused;
+            KindCounts &c = Row (slot / m_slotsPerWindow).kind[r.kind];
+            ++c.rsvUnused;
+            c.rsvUnusedRes += r.res;
           }
         else
           {
@@ -907,33 +938,37 @@ private:
          {static_cast<size_t> (MsgKind::Cam), "cam"},
          {0, "unknown"}}};
     std::ofstream out (prefix + "_kinds.csv");
-    out << "window_start_s,resources,pssch_used,pssch_uses,pscch_decode_fail";
+    out << "window_start_s,resources,vehicles,pssch_used,pssch_uses,pscch_decode_fail";
     for (const auto &[k, name] : kinds)
       {
         for (const char *col : {"app_msgs", "app_bytes", "tx_ndi1", "tx_ndi0", "uses", "used", "shared_uses", "sci_rsv",
-                                "rsv_unused", "rx_ndi1", "rx_ndi1_corrupt", "rx_ndi0", "rx_ndi0_corrupt",
-                                "rx_sci2_corrupt"})
+                                "rsv_unused", "sci_rsv_res", "rsv_unused_res", "rx_ndi1", "rx_ndi1_corrupt", "rx_ndi0",
+                                "rx_ndi0_corrupt", "rx_sci2_corrupt"})
           {
             out << "," << name << "_" << col;
           }
       }
     out << "\n";
+    uint32_t vehicles = 0; // on the road at the start of the window
     for (size_t w = 0; w < m_rows.size (); ++w)
       {
         const WindowRow &row = m_rows[w];
+        uint32_t vehMax = row.vehChanged ? std::max (vehicles, row.vehMax) : vehicles;
+        vehicles = row.vehChanged ? row.vehEnd : vehicles;
         uint64_t uses = 0;
         for (const auto &c : row.kind)
           {
             uses += c.uses;
           }
-        out << w / 10 << "." << w % 10 << "," << resources << "," << row.psschUsed << "," << uses << ","
-            << row.pscchDecodeFail;
+        out << w / 10 << "." << w % 10 << "," << resources << "," << vehMax << "," << row.psschUsed << "," << uses
+            << "," << row.pscchDecodeFail;
         for (const auto &[k, name] : kinds)
           {
             const KindCounts &c = row.kind[k];
             out << "," << c.appMsgs << "," << c.appBytes << "," << c.txNdi1 << "," << c.txNdi0 << "," << c.uses << ","
-                << c.used << "," << c.sharedUses << "," << c.sciRsv << "," << c.rsvUnused << "," << c.rxNdi1 << ","
-                << c.rxNdi1Corrupt << "," << c.rxNdi0 << "," << c.rxNdi0Corrupt << "," << c.rxSci2Corrupt;
+                << c.used << "," << c.sharedUses << "," << c.sciRsv << "," << c.rsvUnused << "," << c.sciRsvRes << ","
+                << c.rsvUnusedRes << "," << c.rxNdi1 << "," << c.rxNdi1Corrupt << "," << c.rxNdi0 << ","
+                << c.rxNdi0Corrupt << "," << c.rxSci2Corrupt;
           }
         out << "\n";
       }
@@ -1073,6 +1108,10 @@ public:
             NanoSeconds (static_cast<int64_t> (m_phaseRng->GetValue (0.0, m_options.phasePeriod.GetNanoSeconds ())));
       }
     m_maxInUse = std::max<uint32_t> (m_maxInUse, static_cast<uint32_t> (m_apps.size () - m_free.size ()));
+    if (m_records != nullptr)
+      {
+        m_records->Vehicles (static_cast<uint32_t> (m_apps.size () - m_free.size ()));
+      }
     return app->GetNode ();
   }
 
@@ -1092,6 +1131,10 @@ public:
     m_index.erase (it);
     m_phase.erase (vehicleId);
     ForgetPairsOf (vehicleId);
+    if (m_records != nullptr)
+      {
+        m_records->Vehicles (static_cast<uint32_t> (m_apps.size () - m_free.size ()));
+      }
   }
 
   // "R s": receptions since the previous block, before the TraCI step that brings SUMO to step s
