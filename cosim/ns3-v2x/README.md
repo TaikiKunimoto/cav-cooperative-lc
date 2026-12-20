@@ -76,15 +76,29 @@ v2 側（`TraCI/v2/cosim.py`・`scripts/cosim/run_cosim.py`）は同じものを
 
 ## 通信品質の記録
 
-`run_cosim.py` は `--recordsPrefix=<出力>/<名前>__ns3` を渡し，run の終わりに次の 3 つを書く（`recordsPrefix` が空なら書かない）。
+`run_cosim.py` は `--recordsPrefix=<出力>/<名前>__ns3` を渡し，run の終わりに次の 4 つを書く（`recordsPrefix` が空なら書かない）。
 
 | ファイル | 中身 |
 |---|---|
 | `<名前>__ns3_prr.csv` | 種類（uplink・downlink・v2v）と距離 50 m ごとに，送り手と受け手の組の数（`sent`）と，そのうち `maxLatencyMs` 以内に受け取って v2 に知らせた数（`received`）。距離はメッセージをソケットに渡したときの送り手と受け手の水平距離。受け手は，上りは路側機，下りは道路にいる全車，車車間は送り手を除く全車。2000 m 以上は最後の 1 行にまとめる |
 | `<名前>__ns3_latency.csv` | 種類と距離ごとの，その受信の遅延の度数（1 ms 刻み。0 の行は書かない） |
-| `<名前>__ns3_occupancy.csv` | 100 ms ごと（1000 slot / 2^μ の frame）に，どれかの送信（全ノードの初送と再送）が使った資源（slot × サブチャネル）の数（`used`），重なりを数えた使用の数（`uses`），全資源の数（`resources`） |
+| `<名前>__ns3_occupancy.csv` | 100 ms ごと（1000 slot / 2^μ の frame）に，送信が使った資源（slot × サブチャネル）の数（`used`），重なりを数えた使用の数（`uses`），全資源の数（`resources`）。PSCCH の記録（`SlPscchScheduling`）から数えるので，SCI 1-A を載せた送信だけが入る。SCI 1-A を載せない送信（初送の SCI が予告する盲目の再送など）は入らない。全部の送信は `_kinds.csv` の `pssch_used`・`pssch_uses` |
+| `<名前>__ns3_kinds.csv` | 100 ms ごと・種類（uplink・downlink・v2v・cam。どの種類の宛先でもないものは unknown）ごとに，下の列 |
 
-受け取る前に受け手か送り手が道路を出た組は数えない。`__ns3.txt` の要約には，種類ごとの遅延の 50・90・99 % 点（全距離）と，資源の使用率の平均と最大を足す。
+`_kinds.csv` の列（`<種類>_` を前に付ける。`pssch_used`・`pssch_uses`・`pscch_decode_fail` は種類を分けない）:
+
+| 列 | 中身 |
+|---|---|
+| `app_msgs`・`app_bytes` | アプリがソケットに渡したパケットの数と大きさの合計 |
+| `tx_ndi1`・`tx_ndi0` | PSSCH の送信（`SlPsschScheduling`。全ノードの全送信）のうち NDI が 1（初送）・0（再送）の数 |
+| `uses`・`used` | その送信が使った資源の数（重なりを数える）と，この種類の送信が使った資源の数（重なりを数えない） |
+| `shared_uses` | 同じ slot で別の送信（種類を問わない）も使った資源での使用の数 |
+| `sci_rsv`・`rsv_unused` | 予約周期が 0 より大きい SCI 1-A（SPS の予約）の数と，そのうち予約した時刻（1 周期後）に同じ先頭のサブチャネルで送らなかった数 |
+| `rx_ndi1`・`rx_ndi0`（`_corrupt`）・`rx_sci2_corrupt` | 受け手のノードが PSCCH を読めた PSSCH（`NrSpectrumPhy` の `RxPsschTraceUe`）の数，そのうち壊れていた数，SCI 2 を読めなかった数 |
+| `pssch_used`・`pssch_uses` | 全種類の送信が使った資源の数（重なりを数えない・数える） |
+| `pscch_decode_fail` | 全ノードの PSCCH の読み損ないの数 |
+
+受け取る前に受け手か送り手が道路を出た組は数えない。`__ns3.txt` の要約には，種類ごとの遅延の 50・90・99 % 点（全距離）と，資源の使用率の平均と最大を足す。`_kinds.csv` を足したとき（TSK-197）に，PSSCH から数えた使用率の平均と最大（`pssch_occupancy_mean`・`pssch_occupancy_max`），PSCCH と PSSCH から数えた使用の数（`pscch_uses`・`pssch_uses`），run の終わりより後の予約の数（`reservations_after_end`）を要約の後ろに足した（前からある値と並びは変えていない）。
 
 ## VaN3Twin 版からの対応
 
