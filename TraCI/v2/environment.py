@@ -56,8 +56,7 @@ class Environment(BaseModel):
     # zone_edges（路側機の位置を決める区間の形）には含めない
     approach: ZoneEdge | None = None
     # この環境だけで使う定数の上書き（v2/constants.py の名前 → 値）。起動時に --set より先に適用し、--set が優先する。
-    # 速度に合わせて決まる保持の距離 HOLD_MARGIN（最高速度から HOLD_DECEL で止まれる距離）のように、環境の形で値が
-    # 決まるものだけに使う
+    # 環境の形で値が決まるものだけに使う（今はどの環境も空）
     constants: dict[str, float] = Field(default_factory=dict)
     groups: tuple[Group, ...]
     # 本線 edge のうち終端で本線へ続くレーン（through 車が走り続けてよいレーン）。突発障害物の回避先の選択と、
@@ -272,9 +271,7 @@ WEAVE = Environment(
 
 # --- 実在の JCT（首都高）。道路網は OpenStreetMap から作った（config/v2/<env>/NOTICE.md。Map data © OpenStreetMap contributors,
 # ODbL 1.0）。左側通行（lane 0 = 左端）、制限速度 60 km/h。3 か所とも区間に入った時点で要求を出す。合流の加速（ramp_lanes）は
-# 使わない（合流の速度 MERGE_SPEED が制限速度より速い）。保持の距離 HOLD_MARGIN は、5 環境と同じく「最高速度から HOLD_DECEL で
-# 止まれる距離」を制限速度に当てはめた値 16.67²/(2·2.5)≈55.6 m を切り上げる。区間長と締切は道路網から測った長さ ---
-_JCT_CONSTANTS = {"HOLD_MARGIN": 56.0}
+# 使わない（合流の速度 MERGE_SPEED が制限速度より速い）。区間長と締切は道路網から測った長さ ---
 
 # 箱崎 JCT（6号向島線 下り）: C1 内回りからのランプ（2 車線、40 km/h）が左、C1 外回りからの本線（2 車線）が右で並んで 4 車線の区間
 # HZ_Zone（153.52 m）になり、区間の終わりで lane0 → 9号（左の分岐）、lane1・2 → 6号、lane3 → 9号（右の分岐）に分かれる。
@@ -293,7 +290,6 @@ HAKOZAKI = Environment(
     mainlane_length=_HZ_LENGTH,
     through_lanes=(1, 2),  # 6号向島線へ続く車線
     request_at_entry=True,
-    constants=_JCT_CONSTANTS,
     groups=(
         # 必須LC なし（入った車線が行き先の車線）
         Group(name="inner_9", route="HZ_Inner_to_9L", weight=_HZ_W9, depart_edge="HZ_InnerRamp", depart_lanes=(0,)),
@@ -351,7 +347,6 @@ ITABASHI = Environment(
     mainlane_length=_IK_LENGTH,
     through_lanes=(0, 1, 2, 3),  # 分岐の両側とも本線
     request_at_entry=True,
-    constants=_JCT_CONSTANTS,
     groups=(
         Group(name="c2_to_rt5", route="IK_C2_to_Rt5", weight=1.0, depart_edge="IK_C2In"),
         Group(name="rt5_to_c2", route="IK_Rt5_to_C2", weight=1.0, depart_edge="IK_Rt5In"),
@@ -393,7 +388,6 @@ KOSUGE = Environment(
     zone_edges=(ZoneEdge(edge="KH_ZoneA1"), ZoneEdge(edge="KH_ZoneA2"), ZoneEdge(edge="KH_ZoneB")),
     through_lanes=(0, 1, 2, 3),  # 分岐の両側とも本線
     request_at_entry=True,
-    constants=_JCT_CONSTANTS,
     groups=(
         Group(name="rt6_to_c2", route="KH_Rt6_to_C2", weight=1.0, depart_edge="KH_Rt6In"),
         Group(name="c2_to_rt6", route="KH_C2_to_Rt6", weight=1.0, depart_edge="KH_C2In"),

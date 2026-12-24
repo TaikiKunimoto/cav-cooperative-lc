@@ -7,9 +7,8 @@
 - 占有印（claimed）で同一提供車の二重割当を防ぐ＝**横取り禁止**。
 - 既に上位車の提供車として確保された要求車には、今Tc は提供車を割り当てない（譲歩の伝播・§6）。自分の車線変更は
   止めず、隙間があれば Layer2 で自力で入る。
-- 要求車が止まっている（YIELD_MIN_SPEED 未満）ときは、入る場所の手前で HOLD_DECEL で止まれる最も近い後続を選ぶ
-  （それより近い車はそのまま通り過ぎる。最高速度なら約 155 m 手前）。選ばれた車がそこで止まれる速度まで下がり、
-  間の車が通り過ぎたところで要求車が入る（Layer2._yield_to_stopped）。
+- 候補は、要求車のすぐ後ろの 1 台だけ（``RSU._find_provider``）。「すぐ後ろ」は、要求車が保持の位置で止まって待つとしても
+  その後ろで止まれる車のうち最も近い車（止まれない車は止まった要求車の横を通り過ぎるので、間の車に数えない）。
 - 本線へ移る速度まで加速している途中の合流車（``LCRequest.accelerating``）と、次に入る車線の前方に障害物がいる
   要求車（``LCRequest.blocked``）には、まだ提供車を割り当てない（鍵は他の要求車の提供車選びに使う）。
 - 締切の手前で止まる位置まで、協調車両を決め始める距離（``Safety.coop_start_distance``）より遠い車線変更車両にも、
@@ -25,13 +24,8 @@ from status.status import CarAction, CarStatus
 from v2.constants import (
     COOP_YIELD,
     HOLD_END_MARGIN,
-    MAX_DECEL,
     MIN_GAP,
-    MOTION_MODEL,
-    SIMPLE_PAIR,
     VEH_LENGTH,
-    YIELD_DECEL,
-    YIELD_MIN_SPEED,
 )
 from v2.layer1.priority import Key, KeyedRequest
 from v2.layer2.safety import Safety
@@ -129,9 +123,10 @@ class RSU:
         claimed: set[str],
         request_key: dict[str, Key],
     ) -> str | None:
-        """次の1段LCの目標車線の後続から、鍵劣位かつ未占有の最近傍を選ぶ。
+        """次の1段LCの目標車線で、要求車のすぐ後ろの車が鍵劣位かつ未占有なら、その車を選ぶ。
 
-        要求車が止まっているときは、入る場所の手前（``Safety.stop_pos_behind``）で HOLD_DECEL で止まれる最も近い後続を選ぶ。
+        「すぐ後ろ」は、要求車が保持の位置（締切か前の障害物の手前）で止まって待つとしても、その後ろで止まれる車
+        （``_stops_behind_hold``）のうち最も近い車。前の Tc の提供車を続けるのも同じ式（要求車が入るまで替えない）。
         """
         step = 1 if req.direction == CarAction.CHANGE_LEFT else -1
         next_lane = req.current_lane + step
@@ -144,9 +139,6 @@ class RSU:
                 continue  # 後続（自分より後ろ。同じ縦位置なら車両 ID の大きい方）のみ
             if o.is_obstacle:
                 continue  # 障害物（停止車両）は gap を作れないので提供車にしない
-            if o.yield_cooldown_until > snap.sim_time:
-                RuleTrace.hit("gate:rsu:skip_cooldown")
-                continue  # 譲りの時間上限を超えて交代した直後（次の後続に回す）
             if vid in claimed:
                 RuleTrace.hit("gate:rsu:skip_claimed")
                 continue  # 占有印（横取り禁止）
@@ -157,150 +149,39 @@ class RSU:
             # 自分の車線を目指す対向の要求車も、鍵が下位なら提供車になる（対向の 2 台にも専用の規則は無く、ほかの組と同じく譲る。layer2/pair_executor.py の冒頭）
             viable.append(vid)
 
-        if SIMPLE_PAIR >= 6:
-            # 要求車のすぐ後ろ（間に車がいない）の 1 台だけを候補にする。その後ろの車が下がっても、空くのは間の車の
-            # 後ろで要求車の後ろは空かないので選ばない（すぐ後ろの車が取られている・譲れないなら誰も選ばない）。
-            # 7 は、要求車が保持の位置で止まって待つとしても、その後ろで止まれない車を間の車に数えない（その車は
-            # 止まった要求車の横を通り過ぎるので、次の車が下がれば要求車の後ろが空く）
-            hold = req.end_pos - HOLD_END_MARGIN
-            behind: str | None = None
-            for vid in members:
-                o = snap.obs[vid]
-                if o.lane_pos is None or not Safety.is_behind(o.lane_pos, vid, req.current_pos, req.veh_id):
-                    continue
-                if SIMPLE_PAIR >= 7 and not RSU._stops_behind_hold(hold, o):
-                    RuleTrace.hit("gate:rsu7:skip_passing")
-                    continue
-                behind = vid
-                break
-            if behind is not None and behind not in viable:
-                RuleTrace.hit("gate:rsu6:behind_not_viable")
-            viable = [behind] if behind is not None and behind in viable else []
-        if not viable:
+        # 要求車のすぐ後ろ（間に車がいない）の 1 台だけを候補にする。その後ろの車が下がっても、空くのは間の車の
+        # 後ろで要求車の後ろは空かないので選ばない（すぐ後ろの車が取られている・譲れないなら誰も選ばない）。
+        # 要求車が保持の位置で止まって待つとしても、その後ろで止まれない車は間の車に数えない（その車は止まった
+        # 要求車の横を通り過ぎるので、次の車が下がれば要求車の後ろが空く）
+        hold = req.end_pos - HOLD_END_MARGIN
+        behind: str | None = None
+        for vid in members:
+            o = snap.obs[vid]
+            if o.lane_pos is None or not Safety.is_behind(o.lane_pos, vid, req.current_pos, req.veh_id):
+                continue
+            if not RSU._stops_behind_hold(hold, o):
+                RuleTrace.hit("gate:rsu7:skip_passing")
+                continue
+            behind = vid
+            break
+        if behind is None:
             return None
-        if SIMPLE_PAIR > 0:
-            return RSU._simple_provider(req, snap, viable)
-        # members は縦位置降順なので viable も降順（先頭＝最近傍）
-        if snap.obs[req.veh_id].speed >= YIELD_MIN_SPEED:
-            RuleTrace.hit("gate:rsu0:moving_nearest")
-            return viable[0]
-        if MOTION_MODEL > 0:
-            return RSU._provider_for_stopped(req, snap, viable)
-        stop_pos = Safety.stop_pos_behind(req.current_pos)
-        for vid in viable:
-            o = snap.obs[vid]
-            # 今この要求車に譲っている車は、最大減速で止まれるうちは続ける。上限の速度で近づく車は 1 step 分だけ
-            # HOLD_DECEL の曲線を上回って見えるので、毎回選び直すと役が入れ替わり、外れた車が加速して通り過ぎる
-            if o.yield_for == req.veh_id and o.lane_pos is not None:
-                if o.speed <= Safety.stop_speed(stop_pos - o.lane_pos, abs(MAX_DECEL)):
-                    return vid
-        for vid in viable:
-            o = snap.obs[vid]
-            # 前端がもう停止位置より前の車（要求車の真横で止まっている車など）は、止まっていても選ばない（stop_speed が 0 に
-            # なるので条件を満たしてしまい、上限 0 のまま要求車の横に止め置くことになる）
-            if (
-                o.lane_pos is not None
-                and o.lane_pos <= stop_pos
-                and o.speed <= Safety.stop_speed(stop_pos - o.lane_pos)
-            ):
-                return vid  # 入る場所の手前で HOLD_DECEL で止まれる最も近い後続
-        return None
-
-    @staticmethod
-    def _provider_for_stopped(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
-        """MOTION_MODEL の今の版の選び方で、止まった要求車の提供車。``viable`` は縦位置降順（先頭＝最近傍）。
-
-        今この要求車に譲っている車は、反応の遅れのあと最大減速で要求車の後ろに止まれるうちは続ける。新しく選ぶのは、
-        反応の遅れのあと快適な減速で止まっても、止まった車どうしの入れる車間を残せる最も近い後続（選び方 5・6 と同じ式。
-        横に並んでいる車は車間が負なので選ばれない）。
-        """
-        floor = Safety.net_required(0.0, 0.0)
-
-        def gap_of(o: VehObs) -> float:
-            assert o.lane_pos is not None
-            return req.current_pos - VEH_LENGTH - MIN_GAP - o.lane_pos
-
-        for vid in viable:
-            o = snap.obs[vid]
-            if o.yield_for == req.veh_id and o.lane_pos is not None:
-                if o.speed <= Safety.reaction_safe_speed(max(gap_of(o) - floor, 0.0), 0.0):
-                    RuleTrace.hit("gate:rsu0:stopped_keep")
-                    return vid
-        for vid in viable:
-            o = snap.obs[vid]
-            if o.lane_pos is not None and gap_of(o) - Safety.yield_stop_distance(o.speed) >= floor:
-                RuleTrace.hit("gate:rsu0:stopped_new")
-                return vid
-        RuleTrace.hit("gate:rsu0:stopped_none")
-        return None
+        if behind not in viable:
+            RuleTrace.hit("gate:rsu6:behind_not_viable")
+            return None
+        # 選ぶのも続けるのも、すぐ後ろの車を探した式（_stops_behind_hold）と同じなので、その車をそのまま選ぶ
+        RuleTrace.hit("gate:rsu6:keep" if snap.obs[behind].providing_to == req.veh_id else "gate:rsu6:select")
+        return behind
 
     @staticmethod
     def _stops_behind_hold(hold: float, o: VehObs) -> bool:
-        """要求車が保持の位置 ``hold``（前端）で止まって待つとしても、車 ``o`` がその後ろで止まれるか（選び方 5〜7 の式。
-        選び方 7 では、すぐ後ろの車を探すときにも使う）。MOTION_MODEL では反応の遅れのあと COMFORT_DECEL で、そうで
-        なければ YIELD_DECEL で止まっても、止まった車どうしの挿入の車間（``Safety.net_required(0, 0)``）が残る車。
+        """要求車が保持の位置 ``hold``（前端）で止まって待つとしても、車 ``o`` がその後ろで止まれるか（すぐ後ろの車を
+        探すときに使う）。反応の遅れのあと COMFORT_DECEL で止まっても、止まった車どうしの挿入の車間
+        （``Safety.net_required(0, 0)``）が残る車。
         """
         assert o.lane_pos is not None
         room = hold - VEH_LENGTH - MIN_GAP - o.lane_pos  # 要求車が保持の位置で止まったときの後ろの車間
-        if MOTION_MODEL > 0:
-            return room - Safety.yield_stop_distance(o.speed) >= Safety.net_required(0.0, 0.0)
-        return room - o.speed**2 / (2 * YIELD_DECEL) >= Safety.net_required(0.0, 0.0)
-
-    @staticmethod
-    def _simple_provider(req: LCRequest, snap: Snapshot, viable: list[str]) -> str | None:
-        """SIMPLE_PAIR の選び方。前の Tc の提供車が続ける条件を満たせばそのまま続け（要求車が入るまで替えない）、
-        満たさなければ選ぶ条件を満たす最も近い車を選ぶ。``viable`` は縦位置降順（先頭＝最近傍）。
-
-        - 1: 要求車の後ろ（後端の minGap より後ろ）にいる車だけ（横の車はしない）。選ぶのは、YIELD_DECEL 以下の減速で
-          要求車の速度まで下がったときに、入るのに要る隙間（``Safety.net_required``。同じ速度どうしの値）が残る車。
-          続けるのは後ろにいる間。
-        - 2: 選ぶ・続けるとも 1 つの式: 提供車が YIELD_DECEL で止まるまで下がる間（要求車は今の速度のまま）に、要求車の
-          後ろに入るのに要る隙間ができる車（横の車も、要求車が速ければ入る。要求車が止まっていれば 1 と同じ）。
-        - 3: 1 の車に加えて、要求車が YIELD_MIN_SPEED 以上で動いているときは横の車も（続けるのも同じ）。
-        - 5（6・7 も同じ式。6・7 は候補がすぐ後ろの 1 台だけ）: 要求車が保持の位置（締切か前の障害物の手前）で止まって
-          待つとしても、その後ろで止まれる車（``_stops_behind_hold``。要求車の速度は使わない。止まって保持している
-          要求車には、その後ろで止まれる車）。
-        """
-        me = snap.obs[req.veh_id]
-        v_req = me.speed
-        need = Safety.net_required(v_req, v_req)
-        # 要求車の前端が行ける最後の位置（締切か、自分の車線の前の障害物の後端の minGap 手前の近い方。LCRequest.end_pos）
-        hold = req.end_pos - HOLD_END_MARGIN
-
-        def gap_of(o: VehObs) -> float:
-            assert o.lane_pos is not None
-            return req.current_pos - VEH_LENGTH - o.lane_pos - MIN_GAP  # 負なら横の車
-
-        def selectable(o: VehObs) -> bool:
-            if o.lane_pos is None:
-                return False
-            if SIMPLE_PAIR >= 5:
-                return RSU._stops_behind_hold(hold, o)
-            gap = gap_of(o)
-            if SIMPLE_PAIR in (2, 4):  # 2・4 は止まるまで下がる間に後ろへ回れる車の 1 つの式
-                return gap + o.speed * (v_req - o.speed / 2) / YIELD_DECEL >= need
-            if gap < 0.0:
-                return SIMPLE_PAIR >= 3 and v_req >= YIELD_MIN_SPEED
-            closing = max(0.0, o.speed - v_req) ** 2 / (2 * YIELD_DECEL)  # 速度を合わせるまでに詰まる距離
-            return gap - closing >= need
-
-        def keepable(o: VehObs) -> bool:
-            if o.lane_pos is None:
-                return False
-            if SIMPLE_PAIR in (2, 4) or SIMPLE_PAIR >= 5:  # 選ぶのと同じ 1 つの式
-                return selectable(o)
-            return gap_of(o) >= 0.0 or (SIMPLE_PAIR >= 3 and v_req >= YIELD_MIN_SPEED)
-
-        for vid in viable:
-            if snap.obs[vid].providing_to == req.veh_id and keepable(snap.obs[vid]):
-                RuleTrace.hit("gate:rsu6:keep")
-                return vid
-        for vid in viable:
-            if selectable(snap.obs[vid]):
-                RuleTrace.hit("gate:rsu6:select")
-                return vid
-        RuleTrace.hit("gate:rsu6:not_selectable")
-        return None
+        return room - Safety.yield_stop_distance(o.speed) >= Safety.net_required(0.0, 0.0)
 
     @staticmethod
     def apply_roles(active: "list[V2CAV]", assignments: list[Assignment]) -> None:
@@ -321,8 +202,7 @@ class RSU:
             provider.providing_to_id = a.requester_id
         for veh in active:
             if veh.status is not CarStatus.YIELDING:
-                veh.yield_for = None  # 提供車でなくなったら譲りの継続時間をリセット
-                veh.yield_time = 0.0
+                veh.yield_for = None  # 提供車でなくなったら譲っている相手を消す
 
     @staticmethod
     def keys_unique(keyed: list[KeyedRequest]) -> bool:
