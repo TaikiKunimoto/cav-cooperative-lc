@@ -30,10 +30,8 @@ class VehObs(BaseModel):
     speed: float
     activation_time: float | None
     is_obstacle: bool  # 障害物（停止車両）。安全判定では回避対象だが、提供車には選ばない
-    yield_cooldown_until: float = 0.0  # この時刻までは提供車に選ばない（譲りの時間上限を超えて交代した直後）
-    yield_for: str | None = None  # いま譲っている要求車（止まった要求車への譲りを Tc ごとに入れ替えないために使う）
     providing_to: str | None = (
-        None  # 前の Tc に提供車として割り当てられた要求車（SIMPLE_PAIR でペアを続けるために使う）
+        None  # 前の Tc に提供車として割り当てられた要求車（続けたか新しく選んだかを数えるために使う）
     )
 
 
@@ -69,8 +67,6 @@ class Snapshot(BaseModel):
                 speed=veh.speed,
                 activation_time=op.activation_time if op is not None else None,
                 is_obstacle=veh.is_obstacle,
-                yield_cooldown_until=veh.yield_cooldown_until,
-                yield_for=veh.yield_for,
                 providing_to=veh.providing_to_id,
             )
         return cls.assemble(obs, sim_time, mainlane_edge)

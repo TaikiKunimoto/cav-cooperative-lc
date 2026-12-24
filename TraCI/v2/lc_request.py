@@ -20,11 +20,9 @@ from pydantic import BaseModel, ConfigDict
 from status.status import CarAction
 from v2.constants import (
     COMFORT_DECEL,
-    HOLD_DECEL,
     HOLD_END_MARGIN,
     MAX_ACCEL,
     MERGE_SPEED,
-    MOTION_MODEL,
     TIME_HEADWAY,
     OBSTACLE_BLOCK,
     MIN_GAP,
@@ -199,8 +197,9 @@ class LCRequest(BaseModel):
 
         移る速度は MERGE_SPEED（加速車線の設計到達速度）と、目標車線で最も近い先行車の速度の小さい方（本線のほうが
         遅い渋滞時は、その流れの速さまで加速すれば足りる）。今の速度がこれに届いておらず、MAX_ACCEL で届いてから
-        HOLD_DECEL で締切に止まれるだけの距離が残っていれば加速の途中とする。距離が残っていない（加速車線の終わりが
-        近い）ときは加速の途中とみなさず、今の速度のまま挿入判定だけで移れるようにする（締切に間に合わせる）。
+        保持と同じ式（``Safety.hold_distance``）で締切の手前に止まれるだけの距離が残っていれば加速の途中とする。
+        距離が残っていない（加速車線の終わりが近い）ときは加速の途中とみなさず、今の速度のまま挿入判定だけで移れる
+        ようにする（締切に間に合わせる）。
         残りの距離は EDF の鍵と同じく、このあとに残る車線変更の分 (k − 1)·R を引き、保持の位置と同じく HOLD_END_MARGIN を
         引いて測る。
         """
@@ -215,11 +214,8 @@ class LCRequest(BaseModel):
         if speed >= merge_speed:
             return False
         remaining = (req.deadline_pos - req.current_pos) - (req.remaining_k - 1) * R - HOLD_END_MARGIN
-        # MOTION_MODEL: 保持と同じ式で止まれる距離（Safety.hold_distance。safety が本モジュールを読むので式を直接書く）
-        if MOTION_MODEL > 0:
-            stop = merge_speed * TIME_HEADWAY + merge_speed**2 / (2 * COMFORT_DECEL)
-        else:
-            stop = merge_speed**2 / (2 * HOLD_DECEL)
+        # 保持と同じ式で止まれる距離（Safety.hold_distance。safety が本モジュールを読むので式を直接書く）
+        stop = merge_speed * TIME_HEADWAY + merge_speed**2 / (2 * COMFORT_DECEL)
         needed = (merge_speed**2 - speed**2) / (2 * MAX_ACCEL) + stop
         return remaining >= needed
 

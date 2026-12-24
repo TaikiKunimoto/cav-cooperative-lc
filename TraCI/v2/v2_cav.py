@@ -17,7 +17,6 @@ from status.status import CarStatus
 from utils.traci_wrapper import (
     get_lane_max_speed,
     get_sim_time,
-    get_veh_acceleration,
     get_veh_best_lane_offsets,
     get_veh_departure,
     get_veh_lane_id,
@@ -31,18 +30,11 @@ from utils.traci_wrapper import (
     get_veh_type,
 )
 from v2.constants import (
-    ACCEL_JERK,
     COMFORT_DECEL,
     EMERGENCY_DECEL,
-    FOLLOW_GAIN,
-    FOLLOW_MIN_DECEL,
-    FOLLOW_TAU,
-    LC_REACTION_LAG,
-    LEADER_LOOKAHEAD,
     MAX_ACCEL,
     MAX_DECEL,
     MIN_GAP,
-    MOTION_MODEL,
     OBSTACLE_DECEL,
     SUMO_DEFAULT_LC_MODE,
     TIME_STEP,
@@ -108,8 +100,7 @@ class V2CAV(BaseModel):
     leader: tuple[str, float] | None = None
     leader_distance: float | None = None
     leader_speed: float | None = None
-    leader_accel: float | None = None  # 先行車の直近 step の加速度 [m/s²]（減速中は負）
-    relax_leader: str | None = None  # MOTION_MODEL: 車間の緩和を数えている前の車
+    relax_leader: str | None = None  # 車間の緩和を数えている前の車
     relax_start: float = 0.0  # その前の車になった時刻 [s]
     relax_headway0: float = 0.0  # そのときの時間車頭 [s]（ここから TIME_HEADWAY へ戻す）
     length: float = 5.0
@@ -121,9 +112,7 @@ class V2CAV(BaseModel):
     speed_next: float | None = None  # 指令した次 step の速度
     # Layer1 調停の役割（毎Tc フル再構築）。提供車↔要求車の対応を保持する。
     providing_to_id: str | None = None  # 自分が gap を提供している相手（要求車）
-    yield_for: str | None = None  # いま譲っている要求車（譲りの継続時間の対象）
-    yield_time: float = 0.0  # 同じ要求車に譲り続けている時間 [s]（上限 YIELD_MAX_DURATION）
-    yield_cooldown_until: float = 0.0  # この時刻までは提供車に選ばれない
+    yield_for: str | None = None  # いま譲っている要求車（速度ログの yield_for 列）
     discretionary_cooldown_until: float = 0.0  # この時刻までは任意の車線変更をしない（Discretionary）
     # 速度利得の積み上げ（Discretionary。左＝車線番号の大きい側）。車線を移ったら 0 に戻すため、積み上げた車線を覚える
     speed_gain_left: float = 0.0
@@ -584,12 +573,11 @@ class V2CAV(BaseModel):
         else:
             self.road, self.lane, self.lane_pos = zone.name, located.lane, located.pos
             self.zone_lane_offset, self.zone_lanes_here = located.lane_offset, located.lanes_here
-        # 前の車を探す距離（MOTION_MODEL では最高速度から式で決まる。Safety.leader_lookahead）
-        lookahead = Safety.leader_lookahead() if MOTION_MODEL > 0 else LEADER_LOOKAHEAD
+        # 前の車を探す距離（最高速度から式で決まる。Safety.leader_lookahead）
+        lookahead = Safety.leader_lookahead()
         self.leader = get_veh_leader(self.id, lookahead)
         self.leader_distance = self.leader[1] if self.leader is not None else None
         self.leader_speed = get_veh_speed(self.leader[0]) if self.leader is not None else None
-        self.leader_accel = get_veh_acceleration(self.leader[0]) if self.leader is not None else None
         self.speed_candidates.clear()
 
     def sumo_lane_for(self, zone_lane: int) -> int | None:
@@ -606,15 +594,13 @@ class V2CAV(BaseModel):
         self.speed_candidates.append(SpeedCandidate(rule=rule, target=target, decel=decel, accel=accel, tag=tag))
 
     def control_speed(self) -> None:
-        """前方車両との車間に応じた追従の候補（緊急・臨界・追従・制限速度）を出す。SUMO の安全制御は無効化済み。
+        """前方車両との車間に応じた追従の候補（緊急・追従・安全・制限速度）を出す。SUMO の安全制御は無効化済み。
 
-        安全車間は ``max(Safety.net_required(自車速, 前車速), 自車速·FOLLOW_TAU)``（相対制動の必要量と時間車頭 1.0 s の
-        大きい方）で、minGap 控除済みの ``leader_distance`` と比べる（バンパー間ではこれに minGap を足した車間になる。
-        挿入判定・SUMO の Krauss と同じ数え方）。車間の過不足に比例して前車速度の
-        前後に目標を取る線形則（目標 = 前車速度 + FOLLOW_GAIN·(車間 − 安全車間)）。前車より速いときは、必要な分だけの
-        減速度（``_closing_decel``。前車が今の減速を続けると見込む）で目標へ下げる（車間が安全車間を割っていれば目標は
-        前車速度以下）。遅いか同速で車間が不足していれば FOLLOW_MIN_DECEL 以下で緩く下げて車間を戻す（前車が減速して
-        いれば、安全車間より速く車間が縮まない減速度までは下げる）。余裕があれば余剰に比例して詰める。
+        minGap 控除済みの ``leader_distance`` に対して、ふだんの車間（時間車頭・快適な減速 COMFORT_DECEL まで。
+        ``Safety.comfort_speed``）を保つ ``follow`` と、安全に要る速度（反応の遅れ・最大減速 |MAX_DECEL| まで。
+        ``Safety.reaction_safe_speed``）の ``safe`` を出す。前の車が替わったあとは、時間車頭をそのときの値から
+        TIME_HEADWAY へ RELAX_TIME かけて戻す（``Safety.relaxed_headway``）。前車より速く、最大減速では前車速度へ揃える前に
+        バンパー間が minGap を割るときだけ、緊急制動（``emergency``）を出す。
         役割（YIELDING / LANE_CHANGING）による加速禁止は無い: 譲り・整列・保持が要るときは Layer2 が候補を足し、
         調停で最も遅い候補が勝つ。
         """
@@ -647,41 +633,18 @@ class V2CAV(BaseModel):
                 self.emergency_brake_counter += 1
                 self.propose(SpeedArbiter.EMERGENCY, v_lead, min(needed, EMERGENCY_DECEL))
                 return
-        if MOTION_MODEL > 0:
-            # ふだんの車間（時間車頭・快適な減速まで）と、安全に要る速度（反応の遅れ・最大減速まで）の 2 つ
-            if self.leader[0] != self.relax_leader:  # 前の車が替わった: そのときの時間車頭から戻し始める
-                self.relax_leader, self.relax_start = self.leader[0], self.sim_time
-                self.relax_headway0 = Safety.relax_start_headway(gap, v)
-            headway = Safety.relaxed_headway(self.relax_headway0, self.sim_time - self.relax_start)
-            self.propose("follow", min(speed_limit, Safety.comfort_speed(gap, v_lead, headway)), COMFORT_DECEL)
-            self.propose("safe", min(speed_limit, Safety.reaction_safe_speed(gap, v_lead)), abs(MAX_DECEL))
-            return
-        if speed_diff > 0:
-            # 臨界制動バンド: 相対制動に必要な距離（＋固定 1 m ＋ 離散制御ラグ 0.2 s 分）を割り込んだら最大減速で前車速度へ
-            braking_needed = (v**2 - v_lead**2) / (2 * abs(MAX_DECEL)) + 1.0 + 0.2 * v
-            if gap < braking_needed:
-                self.propose("critical", v_lead, abs(MAX_DECEL))
-                return
-        safety_gap = max(Safety.net_required(v, v_lead), v * FOLLOW_TAU)  # minGap 控除済みの車間に対する安全車間
-        target = max(0.0, min(speed_limit, v_lead + FOLLOW_GAIN * (gap - safety_gap)))
-        lead_brake = max(0.0, -(self.leader_accel or 0.0))  # 前車の今の減速度（加速中・一定なら 0）
-        below_safety = gap < safety_gap
-        if speed_diff > 0:
-            # 前車より速い: 必要な分だけ減速する（以前は車間に余裕があるときほど最大減速で目標へ向かっていた）
-            decel = self._closing_decel(v, v_lead, gap, below_safety, lead_brake)
-            self.propose("follow", min(target, v_lead) if below_safety else target, decel)
-        elif not below_safety:
-            self.propose("follow", target, abs(MAX_DECEL))
-        else:
-            # 前車より遅い／同速で車間が不足: 緩く下げて車間を戻す（前車が減速していれば、それに遅れない減速度まで）
-            decel = max(FOLLOW_MIN_DECEL, self._keep_safety_decel(v, v_lead, lead_brake))
-            self.propose("follow", target, min(decel, abs(MAX_DECEL)))
+        # ふだんの車間（時間車頭・快適な減速まで）と、安全に要る速度（反応の遅れ・最大減速まで）の 2 つ
+        if self.leader[0] != self.relax_leader:  # 前の車が替わった: そのときの時間車頭から戻し始める
+            self.relax_leader, self.relax_start = self.leader[0], self.sim_time
+            self.relax_headway0 = Safety.relax_start_headway(gap, v)
+        headway = Safety.relaxed_headway(self.relax_headway0, self.sim_time - self.relax_start)
+        self.propose("follow", min(speed_limit, Safety.comfort_speed(gap, v_lead, headway)), COMFORT_DECEL)
+        self.propose("safe", min(speed_limit, Safety.reaction_safe_speed(gap, v_lead)), abs(MAX_DECEL))
 
     def apply_speed_command(self) -> str:
         """この step の候補から次 step の速度を 1 つ決めて setSpeed し、採用した規則名を返す（候補は消費する）。
 
-        加速度は、前 step の加速度（減速中なら 0）から ACCEL_JERK·Δt までしか上げない（アクセルの踏み込みの速さの上限。
-        ブレーキ側は制限しない）。障害物は control_speed で停止固定済み。候補が無い（走行レーン未確定など）ときは指令を出さない。
+        加速は 1 step に MAX_ACCEL·Δt まで。障害物は control_speed で停止固定済み。候補が無い（走行レーン未確定など）ときは指令を出さない。
         """
         if self.is_obstacle and self.obstacle_stop_pos is None:
             self.speed_candidates.clear()
@@ -691,46 +654,8 @@ class V2CAV(BaseModel):
             return "none"
         next_speed, chosen = SpeedArbiter.choose(self.speed, self.speed_candidates)
         RuleTrace.hit(f"speed:{chosen.rule}:{chosen.tag}" if chosen.tag else f"speed:{chosen.rule}")
-        next_speed = min(next_speed, self.speed + self._accel_cap() * TIME_STEP)
+        next_speed = min(next_speed, self.speed + MAX_ACCEL * TIME_STEP)
         traci.vehicle.setSpeed(self.id, next_speed)
         self.speed_rule, self.speed_target, self.speed_next = chosen.rule, chosen.target, next_speed
         self.speed_candidates.clear()
         return chosen.rule
-
-    # --- 計算ヘルパ ---
-    def _accel_cap(self) -> float:
-        """この step に許す加速度の上限: 前 step の加速度（減速中なら 0）＋ ACCEL_JERK·Δt（MAX_ACCEL まで）。"""
-        if MOTION_MODEL > 0:
-            return MAX_ACCEL  # 加速の側の上げ方の上限は使わない
-        a_prev = (self.speed_history[-1] - self.speed_history[-2]) / TIME_STEP if len(self.speed_history) >= 2 else 0.0
-        return min(MAX_ACCEL, max(a_prev, 0.0) + ACCEL_JERK * TIME_STEP)
-
-    @staticmethod
-    def _closing_decel(v: float, v_lead: float, net_gap: float, below_safety: bool, lead_brake: float) -> float:
-        """前車より速いときに前車の速度へ揃える減速度（前車が今の減速 lead_brake を続けると見込んで、必要な分だけ）。
-
-        基本は、前車と同じ速度になったときに同速の安全車間 s_eq ＝ max(net_required(v前, v前), v前·FOLLOW_TAU) が
-        残る相対の減速度 Δv²/(2·(車間 − s_eq)) に前車の減速度を足したもの。車間がそれに足りないときは、バンパー間が
-        minGap になるまでの残り（minGap 控除済みの車間）の半分で揃う相対の減速度 Δv²/車間 を使う（両者は車間 2·s_eq で
-        つながる）。
-        車間が安全車間を割っているときは ``_keep_safety_decel`` も下回らない（臨界の帯へ入らないため）。
-        FOLLOW_MIN_DECEL〜|MAX_DECEL| に収める。
-        """
-        speed_diff = v - v_lead
-        s_eq = max(Safety.net_required(v_lead, v_lead), v_lead * FOLLOW_TAU)
-        room = max(net_gap - s_eq, net_gap / 2)
-        needed = (speed_diff**2 / (2 * room) if room > 0 else abs(MAX_DECEL)) + lead_brake
-        if below_safety:
-            needed = max(needed, V2CAV._keep_safety_decel(v, v_lead, lead_brake))
-        return min(max(needed, FOLLOW_MIN_DECEL), abs(MAX_DECEL))
-
-    @staticmethod
-    def _keep_safety_decel(v: float, v_lead: float, lead_brake: float) -> float:
-        """安全車間（相対制動の必要量 net_required(v, v前)）より速く車間が縮まない減速度。
-
-        車間は Δv で縮み、net_required は自車の減速で (v/|MAX_DECEL| ＋ LC_REACTION_LAG)·b、前車の減速で
-        (v前/|MAX_DECEL|)·lead_brake だけ変わるので、b ≥ (Δv ＋ v前·lead_brake/|MAX_DECEL|) / (v/|MAX_DECEL| ＋ LC_REACTION_LAG)。
-        """
-        if v <= 0:
-            return 0.0
-        return (v - v_lead + v_lead * lead_brake / abs(MAX_DECEL)) / (v / abs(MAX_DECEL) + LC_REACTION_LAG)

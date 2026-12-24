@@ -170,7 +170,7 @@ def _get_options() -> tuple[optparse.Values, list[str]]:
         "--set",
         dest="set_spec",
         default=None,
-        help="定数の上書き NAME=VALUE[,NAME=VALUE]（起動時に v2.constants へ適用済み。例 HOLD_MARGIN=0,COOP_YIELD=0）",
+        help="定数の上書き NAME=VALUE[,NAME=VALUE]（起動時に v2.constants へ適用済み。例 COOP_YIELD=0,POSITION_ORDER=1）",
     )
     parser.add_option("--nogui", action="store_true", default=False, help="run the commandline version of sumo")
     return parser.parse_args()

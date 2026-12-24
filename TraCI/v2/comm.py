@@ -528,9 +528,6 @@ class CoopMessage:
     hold_pos: float  # 保持で止まる位置（2 回以上移る車は次の 1 段の締切）
     key: Key  # 調停の鍵（要求車が自分の要求から計算。小さいほど優先度が高い）
     accelerating: bool  # 加速車線で本線へ移る速度まで加速している途中
-    front_ok: bool  # 自力挿入の判定で，目標車線の先行側の隙間が足りたか
-    rear_ok: bool  # 同じく後続側の隙間が足りたか
-    front_short: float  # 先行側の隙間の不足量 [m]（足りていれば 0）
     resolved: bool  # この step に車線変更を実行した
     blocked: bool = False  # 次に入る車線の前方・締切の手前に障害物がいる（障害物を越えるまで移らない）
 
