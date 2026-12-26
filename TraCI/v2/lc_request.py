@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction
 from v2.constants import (
+    CLC_ACCEL,
     COMFORT_DECEL,
     HOLD_END_MARGIN,
     MAX_ACCEL,
@@ -30,6 +31,7 @@ from v2.constants import (
     STAGE_HOLD,
     VEH_LENGTH,
 )
+from v2.layer2.clc import Clc
 from v2.snapshot import Snapshot, VehObs
 
 
@@ -214,6 +216,9 @@ class LCRequest(BaseModel):
         if speed >= merge_speed:
             return False
         remaining = (req.deadline_pos - req.current_pos) - (req.remaining_k - 1) * R - HOLD_END_MARGIN
+        if Clc.enabled():
+            # CLC の式: 加速は CLC_ACCEL、止まる距離は締切の手前の仮の止まった車に IDM で近づくときの望む車間
+            return remaining >= (merge_speed**2 - speed**2) / (2 * CLC_ACCEL) + Clc.stop_distance(merge_speed)
         # 保持と同じ式で止まれる距離（Safety.hold_distance。safety が本モジュールを読むので式を直接書く）
         stop = merge_speed * TIME_HEADWAY + merge_speed**2 / (2 * COMFORT_DECEL)
         needed = (merge_speed**2 - speed**2) / (2 * MAX_ACCEL) + stop

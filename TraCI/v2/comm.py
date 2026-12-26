@@ -530,6 +530,7 @@ class CoopMessage:
     accelerating: bool  # 加速車線で本線へ移る速度まで加速している途中
     resolved: bool  # この step に車線変更を実行した
     blocked: bool = False  # 次に入る車線の前方・締切の手前に障害物がいる（障害物を越えるまで移らない）
+    accel: float = 0.0  # 送信時の直近 1 step の加速度 [m/s²]（CLC の式の協調車両が 1 step 先の位置を見込むのに使う）
 
     @property
     def id(self) -> str:
