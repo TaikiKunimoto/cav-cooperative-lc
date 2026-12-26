@@ -22,12 +22,16 @@ from pydantic import BaseModel, ConfigDict
 
 from status.status import CarAction, CarStatus
 from v2.constants import (
+    CLC_DECEL,
+    CLC_MIN_GAP,
     COOP_YIELD,
     HOLD_END_MARGIN,
     MIN_GAP,
+    TIME_STEP,
     VEH_LENGTH,
 )
 from v2.layer1.priority import Key, KeyedRequest
+from v2.layer2.clc import Clc
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
 from v2.snapshot import Snapshot, VehObs
@@ -149,6 +153,16 @@ class RSU:
             # 自分の車線を目指す対向の要求車も、鍵が下位なら提供車になる（対向の 2 台にも専用の規則は無く、ほかの組と同じく譲る。layer2/pair_executor.py の冒頭）
             viable.append(vid)
 
+        if Clc.enabled():
+            behind_clc = RSU._behind_predicted(req, members, snap)
+            if behind_clc is None:
+                return None
+            if behind_clc not in viable:
+                RuleTrace.hit("gate:rsu6:behind_not_viable")
+                return None
+            RuleTrace.hit("gate:rsu6:keep" if snap.obs[behind_clc].providing_to == req.veh_id else "gate:rsu6:select")
+            return behind_clc
+
         # 要求車のすぐ後ろ（間に車がいない）の 1 台だけを候補にする。その後ろの車が下がっても、空くのは間の車の
         # 後ろで要求車の後ろは空かないので選ばない（すぐ後ろの車が取られている・譲れないなら誰も選ばない）。
         # 要求車が保持の位置で止まって待つとしても、その後ろで止まれない車は間の車に数えない（その車は止まった
@@ -172,6 +186,35 @@ class RSU:
         # 選ぶのも続けるのも、すぐ後ろの車を探した式（_stops_behind_hold）と同じなので、その車をそのまま選ぶ
         RuleTrace.hit("gate:rsu6:keep" if snap.obs[behind].providing_to == req.veh_id else "gate:rsu6:select")
         return behind
+
+    @staticmethod
+    def _behind_predicted(req: LCRequest, members: list[str], snap: Snapshot) -> str | None:
+        """CLC の式の協調車両の選び方: 1 step 先（今の速度のまま Δt 進めた位置）で、目標車線で車線変更車両のすぐ後ろに
+        なる車。後ろに車がいなければ None。
+
+        原典は締切の場面を書いていないので、車線変更車両が止まる位置（行ける最後の位置 ``end_pos`` の s0 手前。
+        ``Layer2._hold_before_deadline`` の IDM が止まる位置）の後ろ s0 に、快適な減速 b（CLC_DECEL）で止まれない車は
+        数えない（その車は止まった車線変更車両の横を通り過ぎる）。止まった車は後ろへ下がれないので、横に並んで
+        止まった車もここで外れて前へ進み、次の車が協調車両になる。
+        """
+        own = snap.obs.get(req.veh_id)
+        own_speed = own.speed if own is not None else 0.0
+        own_next = req.current_pos + own_speed * TIME_STEP
+        stop_front = req.end_pos - CLC_MIN_GAP - VEH_LENGTH - CLC_MIN_GAP  # 止まった車線変更車両の後ろ s0 の位置
+        behind: tuple[float, str] | None = None
+        for vid in members:
+            o = snap.obs[vid]
+            if o.lane_pos is None:
+                continue
+            pos_next = o.lane_pos + o.speed * TIME_STEP
+            if not Safety.is_behind(pos_next, vid, own_next, req.veh_id):
+                continue
+            if stop_front - o.lane_pos < o.speed**2 / (2 * CLC_DECEL) - 1e-9:
+                RuleTrace.hit("gate:rsu7:skip_passing")
+                continue
+            if behind is None or Safety.is_behind(behind[0], behind[1], pos_next, vid):
+                behind = (pos_next, vid)
+        return None if behind is None else behind[1]
 
     @staticmethod
     def _stops_behind_hold(hold: float, o: VehObs) -> bool:
