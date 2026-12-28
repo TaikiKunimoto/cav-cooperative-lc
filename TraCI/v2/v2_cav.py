@@ -34,12 +34,12 @@ from v2.constants import (
     EMERGENCY_DECEL,
     MAX_ACCEL,
     MAX_DECEL,
-    MIN_GAP,
     OBSTACLE_DECEL,
     SUMO_DEFAULT_LC_MODE,
     TIME_STEP,
     YIELD_MIN_SPEED,
 )
+from v2.layer2.clc import Clc
 from v2.layer2.safety import Safety
 from v2.lc_request import LCOperation, LCRequest
 from v2.speed import RuleTrace, SpeedArbiter, SpeedCandidate
@@ -103,6 +103,10 @@ class V2CAV(BaseModel):
     relax_leader: str | None = None  # 車間の緩和を数えている前の車
     relax_start: float = 0.0  # その前の車になった時刻 [s]
     relax_headway0: float = 0.0  # そのときの時間車頭 [s]（ここから TIME_HEADWAY へ戻す）
+    # CLC の式（CLC_MOTION=1）だけで使う: 車線変更した・入られた時刻（時間車頭を CLC_LC_HEADWAY から戻し始める）と、
+    # 最後に車線変更を指令した時刻（次の車線変更まで CLC_LC_INTERVAL あける）
+    clc_relax_since: float | None = None
+    last_lane_change: float | None = None
     length: float = 5.0
     status: CarStatus = CarStatus.NORMAL
     # この step の速度候補（追従 control_speed と Layer2 が積み、apply_speed_command が 1 つに決めて消費する）
@@ -143,7 +147,7 @@ class V2CAV(BaseModel):
             # off-late: 必須LC車は要求（活性化）を知るまで車線変更を凍結。速度は SUMO 標準のまま
             traci.vehicle.setLaneChangeMode(self.id, 0)
         # minGap・tau は車両物理の統一（提案/ベースライン共通、F4）なのでポリシーに依らず揃える
-        traci.vehicle.setMinGap(self.id, MIN_GAP)
+        traci.vehicle.setMinGap(self.id, Clc.sumo_min_gap())
         traci.vehicle.setTau(self.id, 1.0)
 
     # --- 時刻記録 ---
@@ -573,8 +577,8 @@ class V2CAV(BaseModel):
         else:
             self.road, self.lane, self.lane_pos = zone.name, located.lane, located.pos
             self.zone_lane_offset, self.zone_lanes_here = located.lane_offset, located.lanes_here
-        # 前の車を探す距離（最高速度から式で決まる。Safety.leader_lookahead）
-        lookahead = Safety.leader_lookahead()
+        # 前の車を探す距離（最高速度から式で決まる。Safety.leader_lookahead。CLC の式では通信の範囲）
+        lookahead = Clc.lookahead() if Clc.enabled() else Safety.leader_lookahead()
         self.leader = get_veh_leader(self.id, lookahead)
         self.leader_distance = self.leader[1] if self.leader is not None else None
         self.leader_speed = get_veh_speed(self.leader[0]) if self.leader is not None else None
@@ -619,20 +623,15 @@ class V2CAV(BaseModel):
             return
         speed_limit = get_lane_max_speed(self.lane_id)
         self.propose("limit", speed_limit, abs(MAX_DECEL))
+        if Clc.enabled():
+            self._clc_follow(speed_limit)
+            return
         if self.leader is None or self.leader_speed is None or self.leader_distance is None:
             self.relax_leader = None
             return
         gap, v, v_lead = self.leader_distance, self.speed, self.leader_speed
-        speed_diff = v - v_lead
-        if speed_diff > 0:
-            # 緊急制動（最後の砦）: 前車速度へ揃える前にバンパー間が minGap を割る（控除済み距離が 0 を切る）とき、
-            # 最大減速 |MAX_DECEL| で足りなければ EMERGENCY_DECEL までの減速を許す。発動回数は結果に出力する。
-            room = gap - speed_diff * TIME_STEP  # 1 step 後の控除済み距離
-            needed = speed_diff**2 / (2 * room) if room > 0 else math.inf
-            if needed > abs(MAX_DECEL):
-                self.emergency_brake_counter += 1
-                self.propose(SpeedArbiter.EMERGENCY, v_lead, min(needed, EMERGENCY_DECEL))
-                return
+        if self._emergency_brake(gap, v, v_lead):
+            return
         # ふだんの車間（時間車頭・快適な減速まで）と、安全に要る速度（反応の遅れ・最大減速まで）の 2 つ
         if self.leader[0] != self.relax_leader:  # 前の車が替わった: そのときの時間車頭から戻し始める
             self.relax_leader, self.relax_start = self.leader[0], self.sim_time
@@ -640,6 +639,40 @@ class V2CAV(BaseModel):
         headway = Safety.relaxed_headway(self.relax_headway0, self.sim_time - self.relax_start)
         self.propose("follow", min(speed_limit, Safety.comfort_speed(gap, v_lead, headway)), COMFORT_DECEL)
         self.propose("safe", min(speed_limit, Safety.reaction_safe_speed(gap, v_lead)), abs(MAX_DECEL))
+
+    def _emergency_brake(self, gap: float, v: float, v_lead: float) -> bool:
+        """緊急制動（最後の砦）: 前車より速く、前車速度へ揃える前にバンパー間が minGap を割る（控除済み距離が 0 を切る）とき、
+        最大減速 |MAX_DECEL| で足りなければ EMERGENCY_DECEL までの減速の候補を出して True を返す。発動回数は結果に出力する。"""
+        speed_diff = v - v_lead
+        if speed_diff <= 0:
+            return False
+        room = gap - speed_diff * TIME_STEP  # 1 step 後の控除済み距離
+        needed = speed_diff**2 / (2 * room) if room > 0 else math.inf
+        if needed <= abs(MAX_DECEL):
+            return False
+        self.emergency_brake_counter += 1
+        self.propose(SpeedArbiter.EMERGENCY, v_lead, min(needed, EMERGENCY_DECEL))
+        return True
+
+    def _clc_follow(self, speed_limit: float) -> None:
+        """CLC の式の追従: IDM の加速度を 1 つの候補にする（v_ref は車線の制限速度、時間車頭は ``Clc.headway``）。
+        前の車がいないときは IDM の自由走行の加速度。緊急制動（最後の砦）は既定の式と同じ。"""
+        v = self.speed
+        headway = Clc.headway(self.clc_relax_since, self.sim_time)
+        if self.leader is None or self.leader_speed is None or self.leader_distance is None:
+            accel = Clc.idm_accel(v, speed_limit, None, 0.0, headway)
+        else:
+            if self._emergency_brake(self.leader_distance, v, self.leader_speed):
+                return
+            gap = self.leader_distance + Clc.sumo_min_gap()  # バンパーの間の車間
+            accel = Clc.idm_accel(v, speed_limit, gap, self.leader_speed, headway)
+        self.propose("follow", Clc.next_speed(v, accel), abs(MAX_DECEL), tag="clc")
+
+    def recent_accel(self) -> float:
+        """直近 1 step の加速度 [m/s²]（速度の記録の差。記録が 2 つ未満なら 0）。"""
+        if len(self.speed_history) < 2:
+            return 0.0
+        return (self.speed_history[-1] - self.speed_history[-2]) / TIME_STEP
 
     def apply_speed_command(self) -> str:
         """この step の候補から次 step の速度を 1 つ決めて setSpeed し、採用した規則名を返す（候補は消費する）。

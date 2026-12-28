@@ -14,7 +14,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from v2.constants import LC_REVERSAL_WINDOW, MIN_GAP, TIME_STEP, VEH_LENGTH
+from v2.constants import LC_REVERSAL_WINDOW, TIME_STEP, VEH_LENGTH
+from v2.layer2.clc import Clc
 
 if TYPE_CHECKING:
     from v2.v2_cav import V2CAV
@@ -114,7 +115,7 @@ class ChainedLaneChanges:
 
 @dataclass
 class MinGapViolations:
-    """前の車との車間が最小車間距離（MIN_GAP）を割った回数（観測のみ）。
+    """前の車との車間が最小車間距離（各車の minGap。``Clc.sumo_min_gap``）を割った回数（観測のみ）。
 
     各車が毎 step 観測する前の車との距離（getLeader。自車の minGap を控除済み）が −MIN_GAP_EPS より小さいとき，
     割っていると見る。区間の外（ランプ・交差点の中など）の車も含む。同じ車が続けて割っている間は 1 回と数え，
@@ -145,7 +146,7 @@ class MinGapViolations:
     def summary_line(self) -> str:
         deepest = "-" if self.deepest is None else f"{self.deepest:.2f}"
         return (
-            f"Min gap: times below the minimum gap ({MIN_GAP:g} m): {self.events} ({len(self.ids)} vehicles, "
+            f"Min gap: times below the minimum gap ({Clc.sumo_min_gap():g} m): {self.events} ({len(self.ids)} vehicles, "
             f"{self.vehicle_steps} vehicle-steps); deepest: {deepest} m (observation only)"
         )
 

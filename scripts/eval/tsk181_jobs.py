@@ -13,6 +13,10 @@
                   値ごとに C1〜C7（obstacle7 と同じ格子）と封鎖付き straight（env5 と同じ格子），500 m より小さい値は分流 E1 も
                   （分流は 500 m より前に要求を出さない作りなので，600 m では変わらない）。seed 1〜3 の 3,468 本を ideal_margin.txt に，
                   seed 4〜5 の 2,312 本を ideal_margin-s45.txt に書く（12/15 本人: まず seed 1〜3，時間が取れたら 4〜5）
+    env5-clc      車の動きの式を CLC（Zheng ら 2020）に合わせた版（TSK-175）。env5 と同じ格子 × 2 方式の 770 本。方式は
+                  v2-clc（--set CLC_MOTION=1）と v2-clc-noyield-pos（--set CLC_MOTION=1,COOP_YIELD=0,POSITION_ORDER=1）
+    realjct-clc   同じ 2 方式で realjct と同じ格子の 540 本
+                  （CLC の 2 つは ideal_all.txt に入れず，ideal_env5-clc.txt・ideal_realjct-clc.txt に書く）
 
 通信の評価のリスト（1 行が run_ns3_job.sh・run_stat_job.sh の 1 run。12/14 に決めた条件。TSK-144 の make_job_lists.py を移した）::
 
@@ -73,7 +77,21 @@ REALJCT_Q = [3000, 3500, 4000, 4500, 5000, 5500]  # センサスのピーク（�
 SEEDS = [1, 2, 3, 4, 5]
 # 同じ seed の中で先に回すスイート（1 本が長いものから）
 SUITE_ORDER = ["realjct", "obstacle7", "env5-noyield", "env5"]
-EXPECTED = {"env5": 385, "env5-noyield": 385, "obstacle7": 1260, "realjct": 540, "margin": 5780}
+EXPECTED = {
+    "env5": 385,
+    "env5-noyield": 385,
+    "obstacle7": 1260,
+    "realjct": 540,
+    "margin": 5780,
+    "env5-clc": 770,
+    "realjct-clc": 540,
+}
+# 車の動きの式を CLC に合わせた版の 2 方式（TSK-175）。方式名 → --set
+CLC_METHODS = {
+    "v2-clc": "CLC_MOTION=1",
+    "v2-clc-noyield-pos": "CLC_MOTION=1,COOP_YIELD=0,POSITION_ORDER=1",
+}
+CLC_SUITES = ["env5-clc", "realjct-clc"]
 # 要求の開始位置を変えた評価（TSK-191。12/15 本人）。既定の 500 m は本番の run を使う
 MARGINS = [200, 300, 400, 600]
 DEFAULT_MARGIN = 500  # TraCI/v2/constants.py の ACTIVATION_MARGIN
@@ -150,12 +168,40 @@ class Suites:
                 ]
         return jobs
 
+    @staticmethod
+    def clc(grid: list[noyield.SetJob]) -> list[noyield.SetJob]:
+        """格子 ``grid``（提案の 1 方式分）を CLC の 2 方式に写す（方式名と --set だけを替える）。"""
+        return [
+            noyield.SetJob(
+                method=method,
+                scenario=j.scenario,
+                env=j.env,
+                q=j.q,
+                f=j.f,
+                seed=j.seed,
+                obstacle=j.obstacle,
+                set_spec=set_spec,
+            )
+            for method, set_spec in CLC_METHODS.items()
+            for j in grid
+        ]
+
+    @staticmethod
+    def env5_clc() -> list[noyield.SetJob]:
+        return Suites.clc(Suites.env5())
+
+    @staticmethod
+    def realjct_clc() -> list[noyield.SetJob]:
+        return Suites.clc([j for j in Suites.realjct() if j.method == "v2"])
+
     BUILDERS: ClassVar[dict[str, Callable[[], list[noyield.SetJob]]]] = {
         "env5": env5,
         "env5-noyield": env5_noyield,
         "obstacle7": obstacle7,
         "realjct": realjct,
         "margin": margin,
+        "env5-clc": env5_clc,
+        "realjct-clc": realjct_clc,
     }
 
     @classmethod
@@ -394,6 +440,20 @@ def write_lists(out: Path, allow_partial: bool) -> None:
             )
         (out / f"{name}.txt").write_text("".join(line + "\n" for _, line in picked))
         print(f"{name}: {len(picked)} 本 → {out / f'{name}.txt'}")
+    for suite in CLC_SUITES:
+        jobs = Suites.build(suite)
+        if len(jobs) != EXPECTED[suite] and not allow_partial:
+            raise SystemExit(f"{suite} の本数が想定と違います（期待: {EXPECTED[suite]}，受け取り: {len(jobs)}）")
+        clc_lines = sorted(
+            (
+                (j.seed, -j.q, -j.f, j.name),
+                'cd "$EVAL_TREE" && .venv/bin/python scripts/eval/tsk181_jobs.py run '
+                f'--suite {suite} --name {shlex.quote(j.name)} --out "$OUT_ROOT/ideal/{suite}"',
+            )
+            for j in jobs
+        )
+        (out / f"ideal_{suite}.txt").write_text("".join(line + "\n" for _, line in clc_lines))
+        print(f"{suite}: {len(clc_lines)} 本 → {out / f'ideal_{suite}.txt'}")
     for name, lines in CommLists.build().items():
         if len(lines) != COMM_EXPECTED[name] and not allow_partial:
             raise SystemExit(

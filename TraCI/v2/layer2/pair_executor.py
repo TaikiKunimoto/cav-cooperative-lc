@@ -39,12 +39,19 @@ import sys
 from utils.traci_wrapper import (
     get_lane_last_step_veh_ids,
     get_lane_length,
+    get_lane_max_speed,
+    get_veh_acceleration,
+    get_veh_lane_id,
     get_veh_neighbors,
     get_veh_speed,
 )
 from v2.constants import (
+    CLC_ACCEL,
+    CLC_DECEL,
+    CLC_LC_HEADWAY,
     COMFORT_DECEL,
     HOLD_END_MARGIN,
+    MAX_ACCEL,
     MAX_DECEL,
     MIN_GAP,
     POSITION_ORDER,
@@ -53,6 +60,7 @@ from v2.constants import (
 from v2.comm import CommLayer, CoopMessage
 from v2.layer1.priority import Key
 from v2.layer1.rsu import Assignment
+from v2.layer2.clc import Clc
 from v2.layer2.safety import Safety
 from v2.lc_request import LCRequest
 from v2.snapshot import Snapshot
@@ -73,6 +81,7 @@ class InsertionCheck:
 
     front_ok: bool
     rear_ok: bool
+    followers: tuple[str, ...] = ()  # 目標車線の後ろの車（CLC の式で、入ったあとに時間車頭を戻し始める車）
 
     @property
     def ok(self) -> bool:
@@ -142,18 +151,30 @@ class Layer2:
                     Layer2._coop_message(requester, req, target_lane, checks[req.veh_id], False, keys[req.veh_id])
                 )
                 continue
-            check = Layer2._insertion_check_live(requester.id, requester.speed, target_lane < req.current_lane)
+            going_right = target_lane < req.current_lane
+            if Clc.enabled():
+                check = Layer2._insertion_check_clc(requester, going_right)
+            else:
+                check = Layer2._insertion_check_live(requester.id, requester.speed, going_right)
             # 加速の途中の合流車・障害物の手前の車は入らない（整列のために判定の結果だけ残す）
             resolved = (
                 not req.defers_lane_change
                 and check.ok
                 and Layer2._slot_free(committed, target_lane, req.current_pos, requester.speed)
+                and (not Clc.enabled() or Clc.can_change_again(requester.last_lane_change, snap.sim_time))
             )
             if resolved:
                 traci.vehicle.changeLane(requester.id, sumo_target, 0)
                 committed.setdefault(target_lane, []).append((req.current_pos, requester.speed))
                 changed.add(requester.id)
                 lc_count += 1
+                if Clc.enabled():
+                    # 車線変更車両と新しい後ろの車は、時間車頭を車線変更の間の値から戻し始める
+                    requester.last_lane_change = snap.sim_time
+                    requester.clc_relax_since = snap.sim_time
+                    for fid in check.followers:
+                        if fid in by_id:
+                            by_id[fid].clc_relax_since = snap.sim_time
             else:
                 unresolved.append(req)
                 checks[req.veh_id] = check
@@ -170,7 +191,7 @@ class Layer2:
             # 目標レーンのスロットに自分を縦方向で整列させ、挿入成功率を上げる（障害物の手前の車はしない）
             if not req.blocked and req.veh_id not in waiting:
                 Layer2._requester_align_to_slot(requester, req, check, by_id)
-            if Layer2._hold_pos(req) - req.current_pos <= Safety.hold_region():
+            if Layer2._hold_pos(req) - req.current_pos <= Layer2._hold_region():
                 # 締切間近でなお挿入不可: 保持の位置で止まれる速度を上限にして lane-drop 端の急停止を防ぐ（整列は続ける）
                 Layer2._hold_before_deadline(requester, req)
         # 要求車が既に入った・要求が消えた後も、提供車に届いている情報が古いままのときは、その情報で譲る。
@@ -212,6 +233,7 @@ class Layer2:
             accelerating=req.accelerating,
             blocked=req.blocked,
             resolved=resolved,
+            accel=requester.recent_accel(),
         )
 
     @staticmethod
@@ -251,8 +273,13 @@ class Layer2:
         """
         if provider.lane_pos is None:
             return
-        gap = message.lane_pos - VEH_LENGTH - provider.lane_pos - MIN_GAP
         provider.yield_for = message.veh_id
+        if Clc.enabled():
+            # 1 step 先に、車線変更車両の後ろの s0 ＋ 自分の速度 × T_m の位置に着く加速度（快適な減速・最大加速度で挟む）
+            accel = Clc.coop_accel(provider.lane_pos, provider.speed, message.lane_pos, message.speed, message.accel)
+            provider.propose("yield", Clc.next_speed(provider.speed, accel), CLC_DECEL, accel=CLC_ACCEL, tag="clc")
+            return
+        gap = message.lane_pos - VEH_LENGTH - provider.lane_pos - MIN_GAP
         provider.propose("yield", Safety.make_room_speed(gap, message.speed), COMFORT_DECEL, tag="simple_follow")
 
     @staticmethod
@@ -266,6 +293,16 @@ class Layer2:
         2 台は、挿入判定（getNeighbors）ではお互いが見えない。位置の重なりだけを見ていたときは、間が 4 m・速度差 8 m/s の
         2 台が同じ step に入って追突した。
         """
+        if Clc.enabled():
+            # CLC の式: 車線変更の安全の判定（IDM の加速度が −b_safe 以上）を、確定した車とのあいだにも求める
+            v_ref = Safety.max_speed()
+            for q, w in committed.get(target_lane, []):
+                if q >= pos:
+                    if not Clc.safe_after_change(q - VEH_LENGTH - pos, speed, 0.0, w, 0.0, v_ref):
+                        return False
+                elif not Clc.safe_after_change(pos - VEH_LENGTH - q, w, 0.0, speed, 0.0, v_ref):
+                    return False
+            return True
         for q, w in committed.get(target_lane, []):
             if q >= pos:
                 if (q - VEH_LENGTH) - pos - MIN_GAP < Safety.net_required(speed, w):
@@ -273,6 +310,11 @@ class Layer2:
             elif (pos - VEH_LENGTH) - q - MIN_GAP < Safety.net_required(w, speed):
                 return False
         return True
+
+    @staticmethod
+    def _hold_region() -> float:
+        """締切の手前で止まるための減速を始める、保持の位置までの距離（CLC の式では前の車を探す範囲と同じ通信の範囲）。"""
+        return Clc.lookahead() if Clc.enabled() else Safety.hold_region()
 
     @staticmethod
     def _hold_pos(req: LCRequest) -> float:
@@ -316,6 +358,37 @@ class Layer2:
         return InsertionCheck(front_ok=front_short <= 0.0, rear_ok=rear_ok)
 
     @staticmethod
+    def _insertion_check_clc(requester: V2CAV, going_right: bool) -> InsertionCheck:
+        """CLC の式の挿入判定（MOBIL の安全の判定）。車線変更のあと、新しい後ろの車が車線変更車両に付いたときと、
+        車線変更車両が目標車線の前の車に付いたときの IDM の加速度（時間車頭 CLC_LC_HEADWAY）が、どちらも −b_safe 以上なら
+        入れる（``Clc.safe_after_change``。各車は今の加速度で 1 step 先へ進めて数える）。getNeighbors の距離は minGap
+        控除済みなので、``Clc.sumo_min_gap`` を足してバンパーの間の車間にする。v_ref は各車の車線の制限速度。
+        """
+        min_gap = Clc.sumo_min_gap()
+        v_ego, a_ego = requester.speed, requester.recent_accel()
+        v_ref_ego = get_lane_max_speed(requester.lane_id) if requester.lane_id is not None else Safety.max_speed()
+        lat = 1 if going_right else 0
+        followers = get_veh_neighbors(requester.id, lat)
+        rear_ok = all(
+            Clc.safe_after_change(
+                dist + min_gap,
+                get_veh_speed(nid),
+                get_veh_acceleration(nid),
+                v_ego,
+                a_ego,
+                get_lane_max_speed(get_veh_lane_id(nid)),
+            )
+            for nid, dist in followers
+        )
+        front_ok = all(
+            Clc.safe_after_change(
+                dist + min_gap, v_ego, a_ego, get_veh_speed(nid), get_veh_acceleration(nid), v_ref_ego
+            )
+            for nid, dist in Layer2._front_neighbors(requester.id, going_right, v_ego)
+        )
+        return InsertionCheck(front_ok=front_ok, rear_ok=rear_ok, followers=tuple(nid for nid, _ in followers))
+
+    @staticmethod
     def _front_neighbors(veh_id: str, going_right: bool, ego_speed: float) -> list[tuple[str, float]]:
         """目標車線の先行車を (ID, minGap 控除済みの距離) で返す: getNeighbors の先行に、目標車線の先
         （ジャンクションの内部レーンと次の edge）にいる車を足す（同じ車は近い方の距離を採る）。
@@ -344,7 +417,13 @@ class Layer2:
         target_lane = traci.vehicle.getLaneIndex(veh_id) + (-1 if going_right else 1)
         lane_id = f"{edge}_{target_lane}"
         remaining = get_lane_length(lane_id) - traci.vehicle.getLanePosition(veh_id)
-        if remaining > Safety.net_required(ego_speed, 0.0) + MIN_GAP:
+        min_gap = Clc.sumo_min_gap()
+        if Clc.enabled():
+            # 止まった先行車でも、IDM の望む車間（車線変更の間の時間車頭）より遠ければ判定に効かない
+            reach = Clc.desired_gap(ego_speed, ego_speed, CLC_LC_HEADWAY)
+        else:
+            reach = Safety.net_required(ego_speed, 0.0) + MIN_GAP
+        if remaining > reach:
             return []
         route = set(traci.vehicle.getRoute(veh_id))
         found: list[tuple[str, float]] = []
@@ -359,7 +438,7 @@ class Layer2:
                     continue
                 nid = min(ids, key=lambda v: float(traci.vehicle.getLanePosition(v)))
                 gap = (
-                    offset + float(traci.vehicle.getLanePosition(nid)) - float(traci.vehicle.getLength(nid)) - MIN_GAP
+                    offset + float(traci.vehicle.getLanePosition(nid)) - float(traci.vehicle.getLength(nid)) - min_gap
                 )
                 found.append((nid, gap))
                 break  # この link では最も手前の 1 台だけ
@@ -378,6 +457,17 @@ class Layer2:
         remaining = (
             Layer2._hold_pos(req) - req.current_pos
         )  # 保持の位置までの残距離（要求は road==mainlane の同一フレームで生成）
+        if Clc.enabled():
+            # CLC の式: 行ける最後の位置（締切か前の障害物の手前。end_pos）に止まった仮の前の車を置き、IDM で近づく
+            gap = req.end_pos - req.current_pos
+            if gap <= 0:
+                requester.propose("hold", 0.0, abs(MAX_DECEL), tag="past_end")
+                return
+            v_ref = get_lane_max_speed(requester.lane_id) if requester.lane_id is not None else Safety.max_speed()
+            headway = Clc.headway(requester.clc_relax_since, requester.sim_time)
+            accel = Clc.idm_accel(requester.speed, v_ref, gap, 0.0, headway)
+            requester.propose("hold", Clc.next_speed(requester.speed, accel), abs(MAX_DECEL), tag="clc")
+            return
         if remaining <= 0:
             requester.propose("hold", 0.0, abs(MAX_DECEL), tag="past_hold_pos")
             return
@@ -418,6 +508,17 @@ class Layer2:
             if not Layer2._tied_behind(nid, requester)
             and not (nid in by_id and by_id[nid].is_obstacle)  # 障害物の後ろへは下がらない（越えてから入る）
         ]
+        if Clc.enabled():
+            # CLC の式: 目標車線の前の車にも IDM（車線変更の間の時間車頭）で付く。その車は同じ車線の前の車ではないので、
+            # 減速は協調車両と同じ快適な減速 CLC_DECEL まで（前が足りているかによらず、入れないあいだはいつも）
+            v_ref = get_lane_max_speed(requester.lane_id) if requester.lane_id is not None else Safety.max_speed()
+            for _, dist, v in fronts:
+                accel = Clc.idm_accel(requester.speed, v_ref, dist + Clc.sumo_min_gap(), v, CLC_LC_HEADWAY)
+                accel = max(accel, -CLC_DECEL)
+                requester.propose(
+                    "align", Clc.next_speed(requester.speed, accel), CLC_DECEL, accel=MAX_ACCEL, tag="clc"
+                )
+            return
         # 前が足りないときだけ、足りない目標車線の前の車を前の車とみなして、入れる車間より広い車間へ下がる
         if not check.front_ok:
             for _, dist, v in fronts:
