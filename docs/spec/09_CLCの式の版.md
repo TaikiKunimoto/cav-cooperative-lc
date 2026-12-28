@@ -45,7 +45,7 @@
 | `Layer2._hold_before_deadline` | 保持の位置を止まった前の車とみなす（2 候補） | `end_pos` に止まった仮の前の車を置いた IDM。`end_pos` を越えたら 0 を `|MAX_DECEL|` で |
 | `Layer2._hold_region` | `Safety.hold_region()` | `CLC_LOOKAHEAD` |
 | `Layer2._leaders_beyond_edge` | `net_required(v, 0) ＋ MIN_GAP` より遠い車は見ない | `desired_gap(v, v, T_m)` より遠い車は見ない。minGap は `Clc.sumo_min_gap()` |
-| `RSU._find_provider` | 保持の位置の後ろで止まれるすぐ後ろの車 | `_behind_predicted`: 1 step 先の位置（今の速度 × Δt だけ進めた位置）で車線変更車両のすぐ後ろになる車。ただし車線変更車両が止まる位置（`end_pos` − s0）の後ろ s0 に b で止まれない車は数えない（止まった車は後ろへ下がれないので，横に並んで止まった車も外れて前へ進む）。その車が選べない（障害物・占有・鍵が上位）なら協調車両なし |
+| `RSU._find_provider` | 保持の位置の後ろで止まれるすぐ後ろの車 | `_behind_predicted`: 1 step 先の位置（今の速度 × Δt だけ進めた位置）で車線変更車両のすぐ後ろになる車。ただし b で減速しても車線変更車両の後ろ s0 に付けない車（車線変更車両が今の速度のまま進むとして，車間 − s0 ＜ max(協調車両の速度 − 車線変更車両の速度, 0)² ÷ 2b の車）は数えない（その車は横を通り過ぎる。止まった車は後ろへ下がれないので，止まった車線変更車両の横に並んで止まった車も外れて前へ進む）。その車が選べない（障害物・占有・鍵が上位）なら協調車両なし |
 | `LCRequest.accelerating_to_merge` | `MAX_ACCEL` と `hold_distance` | `CLC_ACCEL` と `Clc.stop_distance` |
 | `MinGapViolations` の表示 | `MIN_GAP` | `Clc.sumo_min_gap()` |
 

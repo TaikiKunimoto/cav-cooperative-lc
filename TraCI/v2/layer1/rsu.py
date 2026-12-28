@@ -192,15 +192,14 @@ class RSU:
         """CLC の式の協調車両の選び方: 1 step 先（今の速度のまま Δt 進めた位置）で、目標車線で車線変更車両のすぐ後ろに
         なる車。後ろに車がいなければ None。
 
-        原典は締切の場面を書いていないので、車線変更車両が止まる位置（行ける最後の位置 ``end_pos`` の s0 手前。
-        ``Layer2._hold_before_deadline`` の IDM が止まる位置）の後ろ s0 に、快適な減速 b（CLC_DECEL）で止まれない車は
-        数えない（その車は止まった車線変更車両の横を通り過ぎる）。止まった車は後ろへ下がれないので、横に並んで
-        止まった車もここで外れて前へ進み、次の車が協調車両になる。
+        快適な減速 b（CLC_DECEL）で減速しても車線変更車両の後ろ s0 に付けない車は数えない（その車は車線変更車両の
+        横を通り過ぎる）。車線変更車両が今の速度のまま進むとして、車間 − s0 が、相対速度を b で 0 にするまでに詰まる
+        距離より短い車。止まった車は後ろへ下がれないので、止まった車線変更車両の横に並んで止まった車（車間が s0 より
+        短い）もここで外れて前へ進み、次の車が協調車両になる。
         """
         own = snap.obs.get(req.veh_id)
         own_speed = own.speed if own is not None else 0.0
         own_next = req.current_pos + own_speed * TIME_STEP
-        stop_front = req.end_pos - CLC_MIN_GAP - VEH_LENGTH - CLC_MIN_GAP  # 止まった車線変更車両の後ろ s0 の位置
         behind: tuple[float, str] | None = None
         for vid in members:
             o = snap.obs[vid]
@@ -209,8 +208,10 @@ class RSU:
             pos_next = o.lane_pos + o.speed * TIME_STEP
             if not Safety.is_behind(pos_next, vid, own_next, req.veh_id):
                 continue
-            if stop_front - o.lane_pos < o.speed**2 / (2 * CLC_DECEL) - 1e-9:
-                RuleTrace.hit("gate:rsu7:skip_passing")
+            gap = own_next - VEH_LENGTH - pos_next  # 車線変更車両の後端から協調車両の前端まで
+            closing = max(o.speed - own_speed, 0.0)
+            if gap - CLC_MIN_GAP < closing**2 / (2 * CLC_DECEL) - 1e-9:
+                RuleTrace.hit("gate:clc:skip_passing")
                 continue
             if behind is None or Safety.is_behind(behind[0], behind[1], pos_next, vid):
                 behind = (pos_next, vid)
